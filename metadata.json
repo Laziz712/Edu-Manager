@@ -1,0 +1,6 @@
+{
+  "name": "EduManager",
+  "description": "O'quv markazlar uchun CRM, LMS va Face ID davomat boshqaruv tizimi.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

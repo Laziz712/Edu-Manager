@@ -1,0 +1,1470 @@
+import "dotenv/config";
+import crypto from "crypto";
+import path from "path";
+import express, { type Request, type Response, type NextFunction } from "express";
+import { fileURLToPath } from "url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT) || 3000;
+const JWT_SECRET = process.env.JWT_SECRET || "edumanager-preview-access-secret";
+const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || "edumanager-preview-refresh-secret";
+const DAY = 86400000;
+const TZ = "Asia/Tashkent";
+
+function todayStr() {
+  return new Date().toLocaleDateString("en-CA", { timeZone: TZ });
+}
+function monthStr() {
+  return todayStr().slice(0, 7);
+}
+function weekdayStr() {
+  const days = ["Ya", "Du", "Se", "Ch", "Pa", "Ju", "Sh"];
+  return days[new Date(todayStr() + "T12:00:00").getDay()];
+}
+function uid() {
+  return crypto.randomBytes(12).toString("hex");
+}
+function hashPw(pw: string) {
+  return crypto.createHash("sha256").update("edu-salt:" + pw).digest("hex");
+}
+
+function signJwt(payload: Record<string, unknown>, secret: string, ttlSeconds: number) {
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const body = Buffer.from(
+    JSON.stringify({ ...payload, exp: Math.floor(Date.now() / 1000) + ttlSeconds })
+  ).toString("base64url");
+  const sig = crypto.createHmac("sha256", secret).update(`${header}.${body}`).digest("base64url");
+  return `${header}.${body}.${sig}`;
+}
+
+function verifyJwt(token: string, secret: string): Record<string, unknown> | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [header, body, sig] = parts;
+  const expected = crypto.createHmac("sha256", secret).update(`${header}.${body}`).digest("base64url");
+  if (sig !== expected) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8"));
+    if (typeof parsed.exp === "number" && parsed.exp < Math.floor(Date.now() / 1000)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+interface PlanDoc {
+  _id: string;
+  name: string;
+  price: number;
+  maxStudents: number;
+  faceId: boolean;
+  active: boolean;
+  createdAt: string;
+}
+
+interface CenterDoc {
+  _id: string;
+  name: string;
+  ownerName?: string;
+  phone?: string;
+  address?: string;
+  city?: string;
+  plan?: string;
+  status: "trial" | "active" | "blocked";
+  trialEndsAt?: string;
+  subscriptionEndsAt?: string;
+  blockReason?: string;
+  createdAt: string;
+  settings: {
+    faceId: {
+      enabled: boolean;
+      threshold: number;
+      requireBlink: boolean;
+    };
+  };
+}
+
+interface UserDoc {
+  _id: string;
+  name: string;
+  login: string;
+  phone?: string;
+  passwordHash: string;
+  role: "superadmin" | "admin" | "manager" | "teacher";
+  centerId?: string;
+  active: boolean;
+  refreshToken?: string;
+  lastLoginAt?: string;
+  createdAt: string;
+}
+
+interface StudentDoc {
+  _id: string;
+  centerId: string;
+  fullName: string;
+  phone?: string;
+  parentPhone?: string;
+  birthDate?: string;
+  status: "active" | "frozen" | "left";
+  note?: string;
+  faceDescriptor?: number[];
+  faceConsent: boolean;
+  hasFace: boolean;
+  createdAt: string;
+}
+
+interface GroupDoc {
+  _id: string;
+  centerId: string;
+  name: string;
+  course?: string;
+  teacherId?: string;
+  days: string[];
+  time?: string;
+  room?: string;
+  monthlyPrice: number;
+  students: string[];
+  status: "active" | "closed";
+  createdAt: string;
+}
+
+interface PaymentDoc {
+  _id: string;
+  centerId: string;
+  studentId: string;
+  groupId?: string;
+  amount: number;
+  method: "cash" | "card" | "click" | "payme" | "transfer";
+  month: string;
+  note?: string;
+  createdAt: string;
+}
+
+interface AttendanceDoc {
+  _id: string;
+  centerId: string;
+  groupId: string;
+  studentId: string;
+  date: string;
+  status: "present" | "late" | "absent" | "excused";
+  method: "face" | "manual";
+}
+
+interface PlatformPaymentDoc {
+  _id: string;
+  centerId: string;
+  planId?: string;
+  amount: number;
+  months: number;
+  method?: string;
+  note?: string;
+  paidAt: string;
+  periodEnd: string;
+}
+
+interface AuditLogDoc {
+  _id: string;
+  centerId?: string;
+  userId?: string;
+  action: string;
+  entity: string;
+  entityId?: string;
+  ip: string;
+  createdAt: string;
+}
+
+// Seed initial data matching backend seed.js
+const planStartId = uid();
+const planStdId = uid();
+const planProId = uid();
+
+const plans: PlanDoc[] = [
+  { _id: planStartId, name: "Start", price: 149000, maxStudents: 50, faceId: false, active: true, createdAt: new Date(Date.now() - 90 * DAY).toISOString() },
+  { _id: planStdId, name: "Standart", price: 299000, maxStudents: 150, faceId: false, active: true, createdAt: new Date(Date.now() - 90 * DAY).toISOString() },
+  { _id: planProId, name: "Pro (Face ID)", price: 499000, maxStudents: 1000, faceId: true, active: true, createdAt: new Date(Date.now() - 90 * DAY).toISOString() },
+];
+
+const centerDemoId = uid();
+const centerBuxoroId = uid();
+const centerSamId = uid();
+
+const centers: CenterDoc[] = [
+  {
+    _id: centerDemoId,
+    name: "Nur ziyo (demo)",
+    ownerName: "Dilshod Abdullayev",
+    phone: "+998 90 111 22 33",
+    city: "Toshkent",
+    address: "Chilonzor tumani, Bunyodkor shoh ko'chasi 14",
+    plan: planProId,
+    status: "active",
+    subscriptionEndsAt: new Date(Date.now() + 26 * DAY).toISOString(),
+    createdAt: new Date(Date.now() - 45 * DAY).toISOString(),
+    settings: { faceId: { enabled: true, threshold: 0.5, requireBlink: true } },
+  },
+  {
+    _id: centerBuxoroId,
+    name: "Ziyo Akademiyasi",
+    ownerName: "Sarvar Tursunov",
+    phone: "+998 91 404 55 66",
+    city: "Buxoro",
+    address: "Mustaqillik ko'chasi 8",
+    plan: planStdId,
+    status: "trial",
+    trialEndsAt: new Date(Date.now() + 5 * DAY).toISOString(),
+    createdAt: new Date(Date.now() - 9 * DAY).toISOString(),
+    settings: { faceId: { enabled: false, threshold: 0.5, requireBlink: true } },
+  },
+  {
+    _id: centerSamId,
+    name: "Registon Bilim",
+    ownerName: "Nigora Rustamova",
+    phone: "+998 93 777 88 99",
+    city: "Samarqand",
+    address: "Mirzo Ulug'bek ko'chasi 22",
+    plan: planProId,
+    status: "active",
+    subscriptionEndsAt: new Date(Date.now() + 4 * DAY).toISOString(),
+    createdAt: new Date(Date.now() - 62 * DAY).toISOString(),
+    settings: { faceId: { enabled: true, threshold: 0.5, requireBlink: true } },
+  },
+];
+
+const superId = uid();
+const demoAdminId = uid();
+const demoManagerId = uid();
+const madinaId = uid();
+const jasurId = uid();
+const sarvarId = uid();
+
+const users: UserDoc[] = [
+  {
+    _id: superId,
+    name: "SuperAdmin",
+    login: "superadmin",
+    phone: "+998 90 000 00 01",
+    passwordHash: hashPw("laziz712."),
+    role: "superadmin",
+    active: true,
+    lastLoginAt: new Date().toISOString(),
+    createdAt: new Date(Date.now() - 90 * DAY).toISOString(),
+  },
+  {
+    _id: demoAdminId,
+    name: "Dilshod Abdullayev",
+    login: "demo",
+    phone: "+998 90 111 22 33",
+    passwordHash: hashPw("demo12345"),
+    role: "admin",
+    centerId: centerDemoId,
+    active: true,
+    lastLoginAt: new Date(Date.now() - 3600000).toISOString(),
+    createdAt: new Date(Date.now() - 45 * DAY).toISOString(),
+  },
+  {
+    _id: demoManagerId,
+    name: "Kamola Saidova",
+    login: "kamola",
+    phone: "+998 90 222 33 44",
+    passwordHash: hashPw("demo12345"),
+    role: "manager",
+    centerId: centerDemoId,
+    active: true,
+    lastLoginAt: new Date(Date.now() - 86400000).toISOString(),
+    createdAt: new Date(Date.now() - 30 * DAY).toISOString(),
+  },
+  {
+    _id: madinaId,
+    name: "Madina Karimova",
+    login: "madina",
+    phone: "+998 90 333 44 55",
+    passwordHash: hashPw("demo12345"),
+    role: "teacher",
+    centerId: centerDemoId,
+    active: true,
+    lastLoginAt: new Date(Date.now() - 7200000).toISOString(),
+    createdAt: new Date(Date.now() - 40 * DAY).toISOString(),
+  },
+  {
+    _id: jasurId,
+    name: "Jasur Toshmatov",
+    login: "jasur",
+    phone: "+998 90 444 55 66",
+    passwordHash: hashPw("demo12345"),
+    role: "teacher",
+    centerId: centerDemoId,
+    active: true,
+    lastLoginAt: new Date(Date.now() - 172800000).toISOString(),
+    createdAt: new Date(Date.now() - 35 * DAY).toISOString(),
+  },
+  {
+    _id: sarvarId,
+    name: "Sarvar Tursunov",
+    login: "ziyo_admin",
+    phone: "+998 91 404 55 66",
+    passwordHash: hashPw("demo12345"),
+    role: "admin",
+    centerId: centerBuxoroId,
+    active: true,
+    lastLoginAt: new Date(Date.now() - 86400000 * 2).toISOString(),
+    createdAt: new Date(Date.now() - 9 * DAY).toISOString(),
+  },
+];
+
+const sIds = [uid(), uid(), uid(), uid(), uid(), uid(), uid(), uid()];
+const students: StudentDoc[] = [
+  { _id: sIds[0], centerId: centerDemoId, fullName: "Aziz Rahimov", phone: "+998 90 501 11 22", parentPhone: "+998 90 501 00 01", status: "active", faceConsent: false, hasFace: false, createdAt: new Date(Date.now() - 25 * DAY).toISOString() },
+  { _id: sIds[1], centerId: centerDemoId, fullName: "Malika Nazarova", phone: "+998 90 502 22 33", parentPhone: "+998 90 502 00 02", status: "active", faceConsent: false, hasFace: false, createdAt: new Date(Date.now() - 20 * DAY).toISOString() },
+  { _id: sIds[2], centerId: centerDemoId, fullName: "Bekzod Ismoilov", phone: "+998 91 503 33 44", parentPhone: "+998 91 503 00 03", status: "active", faceConsent: false, hasFace: false, createdAt: new Date(Date.now() - 12 * DAY).toISOString() },
+  { _id: sIds[3], centerId: centerDemoId, fullName: "Zilola Qodirova", phone: "+998 93 504 44 55", parentPhone: "+998 93 504 00 04", status: "active", faceConsent: false, hasFace: false, createdAt: new Date(Date.now() - 5 * DAY).toISOString() },
+  { _id: sIds[4], centerId: centerDemoId, fullName: "Sardor Aliyev", phone: "+998 94 505 55 66", parentPhone: "+998 94 505 00 05", status: "active", faceConsent: false, hasFace: false, createdAt: new Date(Date.now() - 3 * DAY).toISOString() },
+  { _id: sIds[5], centerId: centerDemoId, fullName: "Shahnoza Mahmudova", phone: "+998 99 506 66 77", parentPhone: "+998 99 506 00 06", status: "frozen", note: "Imtihonlar sababli 2 hafta tanaffus", faceConsent: false, hasFace: false, createdAt: new Date(Date.now() - 32 * DAY).toISOString() },
+  { _id: sIds[6], centerId: centerBuxoroId, fullName: "Otabek Ergashev", phone: "+998 91 601 11 22", status: "active", faceConsent: false, hasFace: false, createdAt: new Date(Date.now() - 7 * DAY).toISOString() },
+  { _id: sIds[7], centerId: centerSamId, fullName: "Dildora Sobirova", phone: "+998 93 701 11 22", status: "active", faceConsent: false, hasFace: false, createdAt: new Date(Date.now() - 18 * DAY).toISOString() },
+];
+
+const todayWd = weekdayStr();
+const g1Id = uid();
+const g2Id = uid();
+const g3Id = uid();
+const groups: GroupDoc[] = [
+  {
+    _id: g1Id,
+    centerId: centerDemoId,
+    name: "Ingliz tili B1",
+    course: "General English",
+    teacherId: madinaId,
+    days: Array.from(new Set(["Du", "Ch", "Ju", todayWd])),
+    time: "09:00",
+    room: "2-xona",
+    monthlyPrice: 850000,
+    students: [sIds[0], sIds[1], sIds[2], sIds[3]],
+    status: "active",
+    createdAt: new Date(Date.now() - 40 * DAY).toISOString(),
+  },
+  {
+    _id: g2Id,
+    centerId: centerDemoId,
+    name: "Frontend React",
+    course: "Dasturlash",
+    teacherId: jasurId,
+    days: Array.from(new Set(["Se", "Pa", "Sh", todayWd])),
+    time: "14:30",
+    room: "4-xona (Lab)",
+    monthlyPrice: 1200000,
+    students: [sIds[2], sIds[4]],
+    status: "active",
+    createdAt: new Date(Date.now() - 28 * DAY).toISOString(),
+  },
+  {
+    _id: g3Id,
+    centerId: centerDemoId,
+    name: "IELTS Intensive",
+    course: "IELTS",
+    teacherId: madinaId,
+    days: ["Du", "Ch", "Ju"],
+    time: "17:00",
+    room: "1-xona",
+    monthlyPrice: 950000,
+    students: [sIds[1], sIds[3], sIds[4]],
+    status: "active",
+    createdAt: new Date(Date.now() - 15 * DAY).toISOString(),
+  },
+];
+
+const curMonth = monthStr();
+const payments: PaymentDoc[] = [
+  { _id: uid(), centerId: centerDemoId, studentId: sIds[0], groupId: g1Id, amount: 850000, method: "click", month: curMonth, note: "To'liq to'lov", createdAt: new Date(Date.now() - 4 * DAY).toISOString() },
+  { _id: uid(), centerId: centerDemoId, studentId: sIds[1], groupId: g1Id, amount: 850000, method: "cash", month: curMonth, createdAt: new Date(Date.now() - 3 * DAY).toISOString() },
+  { _id: uid(), centerId: centerDemoId, studentId: sIds[2], groupId: g2Id, amount: 600000, method: "payme", month: curMonth, note: "Avans qismi", createdAt: new Date(Date.now() - 2 * DAY).toISOString() },
+  { _id: uid(), centerId: centerDemoId, studentId: sIds[3], groupId: g3Id, amount: 950000, method: "card", month: curMonth, createdAt: new Date(Date.now() - 1 * DAY).toISOString() },
+];
+
+const attendances: AttendanceDoc[] = [
+  { _id: uid(), centerId: centerDemoId, groupId: g1Id, studentId: sIds[0], date: todayStr(), status: "present", method: "manual" },
+  { _id: uid(), centerId: centerDemoId, groupId: g1Id, studentId: sIds[1], date: todayStr(), status: "present", method: "manual" },
+  { _id: uid(), centerId: centerDemoId, groupId: g1Id, studentId: sIds[2], date: todayStr(), status: "late", method: "manual" },
+  { _id: uid(), centerId: centerDemoId, groupId: g1Id, studentId: sIds[3], date: todayStr(), status: "absent", method: "manual" },
+];
+
+const platformPayments: PlatformPaymentDoc[] = [
+  { _id: uid(), centerId: centerDemoId, planId: planProId, amount: 499000, months: 1, method: "transfer", note: "Asosiy obuna", paidAt: new Date(Date.now() - 65 * DAY).toISOString(), periodEnd: new Date(Date.now() - 35 * DAY).toISOString() },
+  { _id: uid(), centerId: centerDemoId, planId: planProId, amount: 499000, months: 1, method: "click", note: "Uzaytirish", paidAt: new Date(Date.now() - 34 * DAY).toISOString(), periodEnd: new Date(Date.now() - 4 * DAY).toISOString() },
+  { _id: uid(), centerId: centerSamId, planId: planProId, amount: 499000, months: 1, method: "cash", paidAt: new Date(Date.now() - 26 * DAY).toISOString(), periodEnd: new Date(Date.now() + 4 * DAY).toISOString() },
+  { _id: uid(), centerId: centerDemoId, planId: planProId, amount: 499000, months: 1, method: "payme", paidAt: new Date(Date.now() - 4 * DAY).toISOString(), periodEnd: new Date(Date.now() + 26 * DAY).toISOString() },
+];
+
+const auditLogs: AuditLogDoc[] = [
+  { _id: uid(), centerId: centerDemoId, userId: demoAdminId, action: "login", entity: "user", entityId: demoAdminId, ip: "192.168.1.10", createdAt: new Date(Date.now() - 3600000).toISOString() },
+  { _id: uid(), centerId: centerDemoId, userId: madinaId, action: "attendance", entity: "group", entityId: g1Id, ip: "192.168.1.24", createdAt: new Date(Date.now() - 1800000).toISOString() },
+  { _id: uid(), centerId: centerDemoId, userId: demoManagerId, action: "create", entity: "payment", ip: "192.168.1.14", createdAt: new Date(Date.now() - 900000).toISOString() },
+];
+
+const globalSettings: {
+  platformName: string;
+  supportPhone: string;
+  supportTelegram: string;
+  trialDays: number;
+} = {
+  platformName: "EduManager",
+  supportPhone: "+998 88 260 71 51",
+  supportTelegram: "@lazizshavkatov712",
+  trialDays: 14,
+};
+
+function addAudit(req: AuthedReq, action: string, entity: string, entityId?: string, centerOverride?: string) {
+  auditLogs.unshift({
+    _id: uid(),
+    centerId: centerOverride ?? req.centerId ?? undefined,
+    userId: req.user?._id,
+    action,
+    entity,
+    entityId,
+    ip: req.ip || "127.0.0.1",
+    createdAt: new Date().toISOString(),
+  });
+}
+
+interface AuthedReq extends Request {
+  user?: UserDoc;
+  impersonating?: boolean;
+  centerId?: string | null;
+  role?: UserDoc["role"];
+  center?: CenterDoc;
+}
+
+function authMiddleware(req: AuthedReq, res: Response, next: NextFunction) {
+  const h = req.headers.authorization || "";
+  if (!h.startsWith("Bearer ")) {
+    res.status(401).json({ message: "Kirish talab qilinadi" });
+    return;
+  }
+  const p = verifyJwt(h.slice(7), JWT_SECRET);
+  if (!p || typeof p.sub !== "string") {
+    res.status(401).json({ message: "Token yaroqsiz" });
+    return;
+  }
+  const user = users.find((u) => u._id === p.sub);
+  if (!user || !user.active) {
+    res.status(401).json({ message: "Foydalanuvchi topilmadi" });
+    return;
+  }
+  req.user = user;
+  req.impersonating = !!p.imp;
+  const cid = user.role === "superadmin" ? (p.imp as string | undefined) : user.centerId;
+  req.centerId = cid || null;
+  req.role = req.impersonating ? "admin" : user.role;
+
+  if (req.centerId) {
+    const c = centers.find((x) => x._id === req.centerId);
+    if (!c) {
+      res.status(403).json({ message: "Markaz topilmadi" });
+      return;
+    }
+    if (!req.impersonating) {
+      if (c.status === "blocked") {
+        res.status(403).json({ message: "Markaz bloklangan. Qo'llab-quvvatlashga murojaat qiling" });
+        return;
+      }
+      const ends = c.status === "trial" ? c.trialEndsAt : c.subscriptionEndsAt;
+      if (ends && new Date(ends) < new Date() && req.method !== "GET") {
+        res.status(402).json({ message: "Obuna muddati tugagan" });
+        return;
+      }
+    }
+    req.center = c;
+  }
+  next();
+}
+
+const allow = (...roles: Array<UserDoc["role"]>) => (req: AuthedReq, res: Response, next: NextFunction) => {
+  if (req.role && roles.includes(req.role)) next();
+  else res.status(403).json({ message: "Ruxsat yo'q" });
+};
+
+const needCenter = (req: AuthedReq, res: Response, next: NextFunction) => {
+  if (req.centerId) next();
+  else res.status(400).json({ message: "Markaz tanlanmagan" });
+};
+
+const superOnly = (req: AuthedReq, res: Response, next: NextFunction) => {
+  if (req.user?.role === "superadmin" && !req.impersonating) next();
+  else res.status(403).json({ message: "Faqat SuperAdmin uchun" });
+};
+
+function calcDebtors(centerId: string, month: string) {
+  const activeGroups = groups.filter((g) => g.centerId === centerId && g.status === "active");
+  const sMap = new Map(students.filter((s) => s.centerId === centerId && s.status === "active").map((s) => [s._id, s]));
+  const pMap = new Map<string, number>();
+  for (const p of payments) {
+    if (p.centerId === centerId && p.month === month && p.groupId) {
+      const k = `${p.studentId}|${p.groupId}`;
+      pMap.set(k, (pMap.get(k) || 0) + p.amount);
+    }
+  }
+  const out: Array<{
+    studentId: string;
+    fullName: string;
+    phone?: string;
+    parentPhone?: string;
+    groupId: string;
+    groupName: string;
+    owed: number;
+  }> = [];
+  for (const g of activeGroups) {
+    for (const sid of g.students) {
+      const s = sMap.get(sid);
+      if (!s) continue;
+      const owed = (g.monthlyPrice || 0) - (pMap.get(`${sid}|${g._id}`) || 0);
+      if (owed > 0) {
+        out.push({
+          studentId: s._id,
+          fullName: s.fullName,
+          phone: s.phone,
+          parentPhone: s.parentPhone,
+          groupId: g._id,
+          groupName: g.name,
+          owed,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+const app = express();
+app.use(express.json({ limit: "512kb" }));
+
+app.get("/api/health", (_req, res) => res.json({ ok: true }));
+
+app.get("/api/public/settings", (_req, res) => {
+  res.json(globalSettings);
+});
+
+const trialRequests: Array<{ _id: string; centerName: string; phone: string; city?: string; createdAt: string }> = [];
+app.post("/api/public/trial-request", (req, res) => {
+  const centerName = String(req.body.centerName || "").trim();
+  const phone = String(req.body.phone || "").trim();
+  const city = String(req.body.city || "").trim();
+  if (!centerName || phone.replace(/\s+/g, "").length < 9) {
+    res.status(400).json({ message: "Iltimos, markaz nomi va to'g'ri telefon raqamini kiriting." });
+    return;
+  }
+  const item = { _id: uid(), centerName, phone, city, createdAt: new Date().toISOString() };
+  trialRequests.unshift(item);
+  res.status(201).json({ ok: true, id: item._id });
+});
+
+// Auth routes
+app.post("/api/auth/login", (req, res) => {
+  const login = String(req.body.login || "").toLowerCase().trim();
+  const password = String(req.body.password || "");
+  const u = users.find((x) => x.login === login);
+  if (!u || !u.active || u.passwordHash !== hashPw(password)) {
+    res.status(401).json({ message: "Login yoki parol noto'g'ri" });
+    return;
+  }
+  if (u.centerId) {
+    const c = centers.find((x) => x._id === u.centerId);
+    if (c?.status === "blocked") {
+      res.status(403).json({ message: "Markaz bloklangan. Qo'llab-quvvatlashga murojaat qiling" });
+      return;
+    }
+  }
+  const accessToken = signJwt({ sub: u._id }, JWT_SECRET, 900);
+  const refreshToken = signJwt({ sub: u._id }, JWT_REFRESH_SECRET, 7 * 86400);
+  u.lastLoginAt = new Date().toISOString();
+  u.refreshToken = refreshToken;
+  addAudit({ user: u, centerId: u.centerId || null, ip: req.ip } as AuthedReq, "login", "user", u._id);
+  res.json({ accessToken, refreshToken });
+});
+
+app.post("/api/auth/refresh", (req, res) => {
+  const rt = String(req.body.refreshToken || "");
+  const p = verifyJwt(rt, JWT_REFRESH_SECRET);
+  if (!p || typeof p.sub !== "string") {
+    res.status(401).json({ message: "Sessiya tugagan" });
+    return;
+  }
+  const u = users.find((x) => x._id === p.sub);
+  if (!u || !u.active || u.refreshToken !== rt) {
+    res.status(401).json({ message: "Sessiya tugagan" });
+    return;
+  }
+  const accessToken = signJwt({ sub: u._id }, JWT_SECRET, 900);
+  const refreshToken = signJwt({ sub: u._id }, JWT_REFRESH_SECRET, 7 * 86400);
+  u.refreshToken = refreshToken;
+  res.json({ accessToken, refreshToken });
+});
+
+app.post("/api/auth/logout", authMiddleware, (req: AuthedReq, res) => {
+  if (req.user) req.user.refreshToken = undefined;
+  res.json({ ok: true });
+});
+
+app.get("/api/auth/me", authMiddleware, (req: AuthedReq, res) => {
+  const u = req.user!;
+  res.json({
+    user: { _id: u._id, name: u.name, login: u.login, phone: u.phone, role: req.role, realRole: u.role },
+    impersonating: !!req.impersonating,
+    center: req.center ? { _id: req.center._id, name: req.center.name, status: req.center.status } : null,
+  });
+});
+
+app.post("/api/auth/password", authMiddleware, (req: AuthedReq, res) => {
+  const { oldPassword, newPassword } = req.body;
+  if (!newPassword || String(newPassword).length < 8) {
+    res.status(400).json({ message: "Yangi parol kamida 8 belgi bo'lsin" });
+    return;
+  }
+  if (req.user!.passwordHash !== hashPw(String(oldPassword || ""))) {
+    res.status(400).json({ message: "Eski parol noto'g'ri" });
+    return;
+  }
+  req.user!.passwordHash = hashPw(String(newPassword));
+  res.json({ ok: true });
+});
+
+// SuperAdmin routes
+app.get("/api/super/stats", authMiddleware, superOnly, (_req, res) => {
+  const now = Date.now();
+  const monthPrefix = monthStr();
+  const counts = { trial: 0, active: 0, blocked: 0 };
+  let mrr = 0;
+  for (const c of centers) {
+    counts[c.status] += 1;
+    if (c.status === "active" && c.plan) {
+      const p = plans.find((x) => x._id === c.plan);
+      mrr += p?.price || 0;
+    }
+  }
+  const expiring = centers
+    .filter((c) => {
+      if (c.status === "blocked") return false;
+      const dt = c.status === "trial" ? c.trialEndsAt : c.subscriptionEndsAt;
+      return dt && new Date(dt).getTime() <= now + 7 * DAY;
+    })
+    .map((c) => ({ _id: c._id, name: c.name, status: c.status, trialEndsAt: c.trialEndsAt, subscriptionEndsAt: c.subscriptionEndsAt, phone: c.phone }));
+
+  const revMap = new Map<string, number>();
+  for (const p of platformPayments) {
+    const k = p.paidAt.slice(0, 7);
+    revMap.set(k, (revMap.get(k) || 0) + p.amount);
+  }
+  const revenue = Array.from(revMap.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([_id, sum]) => ({ _id, sum }));
+
+  res.json({
+    centers: counts,
+    students: students.length,
+    users: users.filter((u) => u.role !== "superadmin").length,
+    newCenters: centers.filter((c) => c.createdAt.startsWith(monthPrefix)).length,
+    mrr,
+    expiring,
+    revenue,
+  });
+});
+
+app.get("/api/super/centers", authMiddleware, superOnly, (req, res) => {
+  const q = String(req.query.q || "").toLowerCase();
+  const st = String(req.query.status || "");
+  const filtered = centers
+    .filter((c) => (!st || c.status === st) && (!q || [c.name, c.ownerName, c.phone, c.city].some((v) => v?.toLowerCase().includes(q))))
+    .map((c) => ({
+      ...c,
+      plan: plans.find((p) => p._id === c.plan) || null,
+      studentCount: students.filter((s) => s.centerId === c._id).length,
+    }));
+  res.json({ items: filtered, total: filtered.length });
+});
+
+app.get("/api/super/centers/:id", authMiddleware, superOnly, (req, res) => {
+  const c = centers.find((x) => x._id === req.params.id);
+  if (!c) {
+    res.status(404).json({ message: "Markaz topilmadi" });
+    return;
+  }
+  const owners = users.filter((u) => u.centerId === c._id && u.role === "admin").map(({ passwordHash: _p, refreshToken: _r, ...u }) => u);
+  const cStudents = students.filter((s) => s.centerId === c._id).length;
+  const cGroups = groups.filter((g) => g.centerId === c._id).length;
+  const cTeachers = users.filter((u) => u.centerId === c._id && u.role === "teacher").length;
+  const cPayments = platformPayments.filter((p) => p.centerId === c._id).sort((a, b) => b.paidAt.localeCompare(a.paidAt));
+  const cHistory = auditLogs
+    .filter((h) => h.centerId === c._id)
+    .slice(0, 50)
+    .map((h) => ({ ...h, userId: users.find((u) => u._id === h.userId) ? { name: users.find((u) => u._id === h.userId)!.name } : null }));
+  const lastUser = users.filter((u) => u.centerId === c._id && u.lastLoginAt).sort((a, b) => (b.lastLoginAt || "").localeCompare(a.lastLoginAt || ""))[0];
+  res.json({
+    center: { ...c, plan: plans.find((p) => p._id === c.plan) || null },
+    owners,
+    counts: { students: cStudents, groups: cGroups, teachers: cTeachers },
+    payments: cPayments,
+    history: cHistory,
+    lastLoginAt: lastUser?.lastLoginAt,
+  });
+});
+
+app.post("/api/super/centers", authMiddleware, superOnly, (req: AuthedReq, res) => {
+  const b = req.body;
+  if (!b.name || !b.adminLogin || !b.adminPassword) {
+    res.status(400).json({ message: "Nom, admin login va parol kerak" });
+    return;
+  }
+  if (String(b.adminPassword).length < 8) {
+    res.status(400).json({ message: "Parol kamida 8 belgi bo'lsin" });
+    return;
+  }
+  const login = String(b.adminLogin).toLowerCase().trim();
+  if (users.some((u) => u.login === login)) {
+    res.status(409).json({ message: "Bunday login allaqachon mavjud" });
+    return;
+  }
+  const days = Number(globalSettings.trialDays) || 14;
+  const newCenter: CenterDoc = {
+    _id: uid(),
+    name: String(b.name),
+    ownerName: b.ownerName,
+    phone: b.phone,
+    address: b.address,
+    city: b.city,
+    plan: b.planId || planStartId,
+    status: "trial",
+    trialEndsAt: new Date(Date.now() + days * DAY).toISOString(),
+    createdAt: new Date().toISOString(),
+    settings: { faceId: { enabled: true, threshold: 0.5, requireBlink: true } },
+  };
+  centers.unshift(newCenter);
+  users.push({
+    _id: uid(),
+    name: b.adminName || b.ownerName || b.name,
+    login,
+    phone: b.phone,
+    role: "admin",
+    centerId: newCenter._id,
+    passwordHash: hashPw(String(b.adminPassword)),
+    active: true,
+    createdAt: new Date().toISOString(),
+  });
+  addAudit(req, "create", "center", newCenter._id);
+  res.status(201).json(newCenter);
+});
+
+app.put("/api/super/centers/:id", authMiddleware, superOnly, (req: AuthedReq, res) => {
+  const c = centers.find((x) => x._id === req.params.id);
+  if (!c) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  if (req.body.name !== undefined) c.name = req.body.name;
+  if (req.body.ownerName !== undefined) c.ownerName = req.body.ownerName;
+  if (req.body.phone !== undefined) c.phone = req.body.phone;
+  if (req.body.address !== undefined) c.address = req.body.address;
+  if (req.body.city !== undefined) c.city = req.body.city;
+  if (req.body.planId) c.plan = req.body.planId;
+  addAudit(req, "update", "center", c._id, c._id);
+  res.json(c);
+});
+
+app.post("/api/super/centers/:id/block", authMiddleware, superOnly, (req: AuthedReq, res) => {
+  const c = centers.find((x) => x._id === req.params.id);
+  if (!c) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  c.status = "blocked";
+  c.blockReason = req.body.reason || "";
+  addAudit(req, "block", "center", c._id, c._id);
+  res.json(c);
+});
+
+app.post("/api/super/centers/:id/unblock", authMiddleware, superOnly, (req: AuthedReq, res) => {
+  const c = centers.find((x) => x._id === req.params.id);
+  if (!c) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  c.status = "active";
+  c.blockReason = undefined;
+  addAudit(req, "unblock", "center", c._id, c._id);
+  res.json(c);
+});
+
+app.delete("/api/super/centers/:id", authMiddleware, superOnly, (req: AuthedReq, res) => {
+  const idx = centers.findIndex((x) => x._id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  const [removed] = centers.splice(idx, 1);
+  addAudit(req, "delete", "center", removed._id);
+  res.json({ ok: true });
+});
+
+app.post("/api/super/centers/:id/impersonate", authMiddleware, superOnly, (req: AuthedReq, res) => {
+  const c = centers.find((x) => x._id === req.params.id);
+  if (!c) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  addAudit(req, "impersonate", "center", c._id, c._id);
+  res.json({ accessToken: signJwt({ sub: req.user!._id, imp: c._id }, JWT_SECRET, 3600) });
+});
+
+app.get("/api/super/plans", authMiddleware, superOnly, (_req, res) => {
+  const items = [...plans].sort((a, b) => a.price - b.price);
+  res.json({ items, total: items.length });
+});
+app.post("/api/super/plans", authMiddleware, superOnly, (req: AuthedReq, res) => {
+  const p: PlanDoc = {
+    _id: uid(),
+    name: String(req.body.name || "Yangi tarif"),
+    price: Number(req.body.price) || 0,
+    maxStudents: Number(req.body.maxStudents) || 100,
+    faceId: !!req.body.faceId,
+    active: req.body.active !== false,
+    createdAt: new Date().toISOString(),
+  };
+  plans.push(p);
+  addAudit(req, "create", "plan", p._id);
+  res.status(201).json(p);
+});
+app.put("/api/super/plans/:id", authMiddleware, superOnly, (req, res) => {
+  const p = plans.find((x) => x._id === req.params.id);
+  if (!p) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  if (req.body.name !== undefined) p.name = req.body.name;
+  if (req.body.price !== undefined) p.price = Number(req.body.price);
+  if (req.body.maxStudents !== undefined) p.maxStudents = Number(req.body.maxStudents);
+  if (req.body.faceId !== undefined) p.faceId = !!req.body.faceId;
+  if (req.body.active !== undefined) p.active = !!req.body.active;
+  res.json(p);
+});
+app.delete("/api/super/plans/:id", authMiddleware, superOnly, (req, res) => {
+  if (centers.some((c) => c.plan === req.params.id)) {
+    res.status(400).json({ message: "Bu tarifdan foydalanayotgan markazlar bor" });
+    return;
+  }
+  const idx = plans.findIndex((x) => x._id === req.params.id);
+  if (idx !== -1) plans.splice(idx, 1);
+  res.json({ ok: true });
+});
+
+app.get("/api/super/platform-payments", authMiddleware, superOnly, (req, res) => {
+  const cid = req.query.centerId ? String(req.query.centerId) : "";
+  const items = platformPayments
+    .filter((p) => !cid || p.centerId === cid)
+    .sort((a, b) => b.paidAt.localeCompare(a.paidAt))
+    .map((p) => ({
+      ...p,
+      centerId: centers.find((c) => c._id === p.centerId) ? { _id: p.centerId, name: centers.find((c) => c._id === p.centerId)!.name } : null,
+      planId: plans.find((pl) => pl._id === p.planId) ? { _id: p.planId, name: plans.find((pl) => pl._id === p.planId)!.name } : null,
+    }));
+  res.json({ items, total: items.length });
+});
+
+app.post("/api/super/platform-payments", authMiddleware, superOnly, (req: AuthedReq, res) => {
+  const { centerId, planId, amount, months = 1, method, note } = req.body;
+  const c = centers.find((x) => x._id === centerId);
+  if (!c) {
+    res.status(404).json({ message: "Markaz topilmadi" });
+    return;
+  }
+  const m = Math.max(1, Math.min(24, Number(months) || 1));
+  const base = c.subscriptionEndsAt && new Date(c.subscriptionEndsAt).getTime() > Date.now()
+    ? new Date(c.subscriptionEndsAt).getTime()
+    : Date.now();
+  const periodEnd = new Date(base + m * 30 * DAY).toISOString();
+  const p: PlatformPaymentDoc = {
+    _id: uid(),
+    centerId: c._id,
+    planId: planId || c.plan,
+    amount: Number(amount) || 0,
+    months: m,
+    method: method || "cash",
+    note,
+    paidAt: new Date().toISOString(),
+    periodEnd,
+  };
+  platformPayments.unshift(p);
+  c.subscriptionEndsAt = periodEnd;
+  c.status = "active";
+  if (planId) c.plan = planId;
+  addAudit(req, "platform_payment", "center", c._id, c._id);
+  res.status(201).json(p);
+});
+
+app.get("/api/super/users", authMiddleware, superOnly, (req, res) => {
+  const q = String(req.query.q || "").toLowerCase();
+  const role = String(req.query.role || "");
+  const items = users
+    .filter((u) => u.role !== "superadmin" && (!role || u.role === role) && (!q || [u.name, u.login, u.phone].some((v) => v?.toLowerCase().includes(q))))
+    .map(({ passwordHash: _p, refreshToken: _r, ...u }) => ({
+      ...u,
+      centerId: centers.find((c) => c._id === u.centerId) ? { _id: u.centerId, name: centers.find((c) => c._id === u.centerId)!.name } : null,
+    }));
+  res.json({ items, total: items.length });
+});
+
+app.put("/api/super/users/:id", authMiddleware, superOnly, (req: AuthedReq, res) => {
+  const u = users.find((x) => x._id === req.params.id && x.role !== "superadmin");
+  if (!u) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  if (req.body.active !== undefined) u.active = !!req.body.active;
+  if (req.body.password) {
+    if (String(req.body.password).length < 8) {
+      res.status(400).json({ message: "Parol kamida 8 belgi bo'lsin" });
+      return;
+    }
+    u.passwordHash = hashPw(String(req.body.password));
+    u.refreshToken = undefined;
+  }
+  addAudit(req, "update", "user", u._id, u.centerId);
+  res.json({ ok: true });
+});
+
+app.get("/api/super/audit", authMiddleware, superOnly, (req, res) => {
+  const cid = req.query.centerId ? String(req.query.centerId) : "";
+  const items = auditLogs
+    .filter((h) => !cid || h.centerId === cid)
+    .slice(0, 200)
+    .map((h) => {
+      const u = users.find((x) => x._id === h.userId);
+      const c = centers.find((x) => x._id === h.centerId);
+      return {
+        ...h,
+        userId: u ? { name: u.name, role: u.role } : null,
+        centerId: c ? { name: c.name } : null,
+      };
+    });
+  res.json({ items, total: items.length });
+});
+
+app.get("/api/super/settings", authMiddleware, superOnly, (_req, res) => {
+  res.json(globalSettings);
+});
+
+app.put("/api/super/settings", authMiddleware, superOnly, (req: AuthedReq, res) => {
+  if (req.body.platformName !== undefined) {
+    const val = String(req.body.platformName).trim();
+    if (val) globalSettings.platformName = val;
+  }
+  if (req.body.supportPhone !== undefined) {
+    globalSettings.supportPhone = String(req.body.supportPhone).trim();
+  }
+  if (req.body.supportTelegram !== undefined) {
+    globalSettings.supportTelegram = String(req.body.supportTelegram).trim();
+  }
+  if (req.body.trialDays !== undefined) {
+    const days = Number(req.body.trialDays);
+    if (Number.isFinite(days) && days >= 1 && days <= 365) {
+      globalSettings.trialDays = Math.round(days);
+    }
+  }
+  addAudit(req, "update", "global_settings");
+  res.json(globalSettings);
+});
+
+// Tenant routes
+app.get("/api/dashboard", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const cid = req.centerId!;
+  const month = monthStr();
+  const d = todayStr();
+  const wd = weekdayStr();
+
+  const cStudents = students.filter((s) => s.centerId === cid && s.status === "active");
+  const newStudents = students.filter((s) => s.centerId === cid && s.createdAt.startsWith(month)).length;
+  const revenue = payments.filter((p) => p.centerId === cid && p.month === month).reduce((s, p) => s + p.amount, 0);
+  const debtors = calcDebtors(cid, month);
+  const todayGroups = groups.filter((g) => g.centerId === cid && g.status === "active" && g.days.includes(wd)).sort((a, b) => (a.time || "").localeCompare(b.time || ""));
+  const todayAtt = attendances.filter((a) => a.centerId === cid && a.date === d);
+
+  const per: Record<string, { came: number; marked: number }> = {};
+  let came = 0;
+  let marked = 0;
+  for (const a of todayAtt) {
+    per[a.groupId] ||= { came: 0, marked: 0 };
+    per[a.groupId].marked += 1;
+    marked += 1;
+    if (a.status === "present" || a.status === "late") {
+      per[a.groupId].came += 1;
+      came += 1;
+    }
+  }
+
+  res.json({
+    students: cStudents.length,
+    newStudents,
+    revenue,
+    debtorsCount: new Set(debtors.map((x) => x.studentId)).size,
+    debtorsSum: debtors.reduce((s, x) => s + x.owed, 0),
+    attendancePercent: marked ? Math.round((came / marked) * 100) : null,
+    lessons: todayGroups.map((g) => ({
+      _id: g._id,
+      name: g.name,
+      time: g.time,
+      room: g.room,
+      teacher: users.find((u) => u._id === g.teacherId)?.name,
+      total: g.students.length,
+      came: per[g._id]?.came ?? null,
+    })),
+    debtors: debtors.slice(0, 8),
+  });
+});
+
+// Students
+app.get("/api/students", authMiddleware, needCenter, allow("admin", "manager", "teacher"), (req: AuthedReq, res) => {
+  const cid = req.centerId!;
+  const q = String(req.query.q || "").toLowerCase();
+  const status = String(req.query.status || "");
+  let allowedIds: Set<string> | null = null;
+  if (req.role === "teacher") {
+    allowedIds = new Set(groups.filter((g) => g.centerId === cid && g.teacherId === req.user!._id).flatMap((g) => g.students));
+  }
+  const items = students
+    .filter((s) => s.centerId === cid)
+    .filter((s) => !allowedIds || allowedIds.has(s._id))
+    .filter((s) => (!status || s.status === status) && (!q || [s.fullName, s.phone, s.parentPhone].some((v) => v?.toLowerCase().includes(q))))
+    .map(({ faceDescriptor: _f, ...rest }) => rest);
+  res.json({ items, total: items.length });
+});
+
+app.post("/api/students", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const cid = req.centerId!;
+  const plan = plans.find((p) => p._id === req.center?.plan);
+  if (plan) {
+    const activeCount = students.filter((s) => s.centerId === cid && s.status === "active").length;
+    if (activeCount >= plan.maxStudents) {
+      res.status(402).json({ message: `Tarif limiti tugadi (${plan.maxStudents} o'quvchi). Tarifni oshiring` });
+      return;
+    }
+  }
+  const s: StudentDoc = {
+    _id: uid(),
+    centerId: cid,
+    fullName: String(req.body.fullName || "").trim(),
+    phone: req.body.phone,
+    parentPhone: req.body.parentPhone,
+    birthDate: req.body.birthDate,
+    status: req.body.status || "active",
+    note: req.body.note,
+    faceConsent: false,
+    hasFace: false,
+    createdAt: new Date().toISOString(),
+  };
+  if (!s.fullName) {
+    res.status(400).json({ message: "F.I.Sh. kiritilishi shart" });
+    return;
+  }
+  students.unshift(s);
+  addAudit(req, "create", "student", s._id);
+  res.status(201).json(s);
+});
+
+app.put("/api/students/:id", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const s = students.find((x) => x._id === req.params.id && x.centerId === req.centerId);
+  if (!s) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  for (const k of ["fullName", "phone", "parentPhone", "birthDate", "status", "note"] as const) {
+    if (req.body[k] !== undefined) (s as unknown as Record<string, unknown>)[k] = req.body[k];
+  }
+  addAudit(req, "update", "student", s._id);
+  res.json(s);
+});
+
+app.delete("/api/students/:id", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const idx = students.findIndex((x) => x._id === req.params.id && x.centerId === req.centerId);
+  if (idx === -1) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  const [removed] = students.splice(idx, 1);
+  addAudit(req, "delete", "student", removed._id);
+  res.json({ ok: true });
+});
+
+app.post("/api/students/:id/face", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const plan = plans.find((p) => p._id === req.center?.plan);
+  if (!(plan?.faceId && req.center?.settings.faceId.enabled)) {
+    res.status(403).json({ message: "Face ID tarifingizda yoqilmagan" });
+    return;
+  }
+  const { descriptor, consent } = req.body;
+  if (consent !== true) {
+    res.status(400).json({ message: "Ota-onaning roziligi kerak" });
+    return;
+  }
+  if (!Array.isArray(descriptor) || descriptor.length !== 128) {
+    res.status(400).json({ message: "Yuz ma'lumoti noto'g'ri" });
+    return;
+  }
+  const s = students.find((x) => x._id === req.params.id && x.centerId === req.centerId);
+  if (!s) {
+    res.status(404).json({ message: "O'quvchi topilmadi" });
+    return;
+  }
+  s.faceDescriptor = descriptor.map(Number);
+  s.faceConsent = true;
+  s.hasFace = true;
+  addAudit(req, "face_enroll", "student", s._id);
+  res.json({ ok: true });
+});
+
+app.delete("/api/students/:id/face", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const s = students.find((x) => x._id === req.params.id && x.centerId === req.centerId);
+  if (s) {
+    s.faceDescriptor = undefined;
+    s.faceConsent = false;
+    s.hasFace = false;
+  }
+  addAudit(req, "face_delete", "student", req.params.id);
+  res.json({ ok: true });
+});
+
+// Groups
+app.get("/api/groups", authMiddleware, needCenter, allow("admin", "manager", "teacher"), (req: AuthedReq, res) => {
+  const cid = req.centerId!;
+  const q = String(req.query.q || "").toLowerCase();
+  const status = String(req.query.status || "");
+  const items = groups
+    .filter((g) => g.centerId === cid)
+    .filter((g) => req.role !== "teacher" || g.teacherId === req.user!._id)
+    .filter((g) => (!status || g.status === status) && (!q || [g.name, g.course].some((v) => v?.toLowerCase().includes(q))))
+    .map((g) => ({
+      ...g,
+      teacherId: users.find((u) => u._id === g.teacherId) ? { _id: g.teacherId, name: users.find((u) => u._id === g.teacherId)!.name } : null,
+    }));
+  res.json({ items, total: items.length });
+});
+
+app.post("/api/groups", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const g: GroupDoc = {
+    _id: uid(),
+    centerId: req.centerId!,
+    name: String(req.body.name || "").trim(),
+    course: req.body.course,
+    teacherId: req.body.teacherId || undefined,
+    days: Array.isArray(req.body.days) ? req.body.days : [],
+    time: req.body.time,
+    room: req.body.room,
+    monthlyPrice: Number(req.body.monthlyPrice) || 0,
+    students: Array.isArray(req.body.students) ? req.body.students : [],
+    status: req.body.status || "active",
+    createdAt: new Date().toISOString(),
+  };
+  if (!g.name) {
+    res.status(400).json({ message: "Guruh nomi kiritilishi shart" });
+    return;
+  }
+  groups.unshift(g);
+  addAudit(req, "create", "group", g._id);
+  res.status(201).json(g);
+});
+
+app.put("/api/groups/:id", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const g = groups.find((x) => x._id === req.params.id && x.centerId === req.centerId);
+  if (!g) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  for (const k of ["name", "course", "teacherId", "days", "time", "room", "monthlyPrice", "students", "status"] as const) {
+    if (req.body[k] !== undefined) (g as unknown as Record<string, unknown>)[k] = req.body[k];
+  }
+  addAudit(req, "update", "group", g._id);
+  res.json(g);
+});
+
+app.delete("/api/groups/:id", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const idx = groups.findIndex((x) => x._id === req.params.id && x.centerId === req.centerId);
+  if (idx === -1) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  const [removed] = groups.splice(idx, 1);
+  addAudit(req, "delete", "group", removed._id);
+  res.json({ ok: true });
+});
+
+// Staff
+app.get("/api/staff", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const q = String(req.query.q || "").toLowerCase();
+  const role = String(req.query.role || "");
+  const items = users
+    .filter((u) => u.centerId === req.centerId && (u.role === "manager" || u.role === "teacher"))
+    .filter((u) => (!role || u.role === role) && (!q || u.name.toLowerCase().includes(q)))
+    .map(({ passwordHash: _p, refreshToken: _r, ...rest }) => rest);
+  res.json({ items, total: items.length });
+});
+
+app.post("/api/staff", authMiddleware, needCenter, allow("admin"), (req: AuthedReq, res) => {
+  const { name, login, phone, role, password, active } = req.body;
+  if (!["manager", "teacher"].includes(role)) {
+    res.status(400).json({ message: "Rol noto'g'ri" });
+    return;
+  }
+  if (!password || String(password).length < 8) {
+    res.status(400).json({ message: "Parol kamida 8 belgi bo'lsin" });
+    return;
+  }
+  const cleanLogin = String(login || "").toLowerCase().trim();
+  if (!cleanLogin || users.some((u) => u.login === cleanLogin)) {
+    res.status(409).json({ message: "Bu login band" });
+    return;
+  }
+  const u: UserDoc = {
+    _id: uid(),
+    name: String(name || "").trim(),
+    login: cleanLogin,
+    phone,
+    role,
+    centerId: req.centerId!,
+    passwordHash: hashPw(String(password)),
+    active: active !== false,
+    createdAt: new Date().toISOString(),
+  };
+  users.push(u);
+  addAudit(req, "create", "staff", u._id);
+  res.status(201).json({ _id: u._id });
+});
+
+app.put("/api/staff/:id", authMiddleware, needCenter, allow("admin"), (req: AuthedReq, res) => {
+  const u = users.find((x) => x._id === req.params.id && x.centerId === req.centerId && (x.role === "manager" || x.role === "teacher"));
+  if (!u) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  if (req.body.name !== undefined) u.name = req.body.name;
+  if (req.body.phone !== undefined) u.phone = req.body.phone;
+  if (req.body.role !== undefined && ["manager", "teacher"].includes(req.body.role)) u.role = req.body.role;
+  if (req.body.active !== undefined) u.active = !!req.body.active;
+  if (req.body.password) {
+    if (String(req.body.password).length < 8) {
+      res.status(400).json({ message: "Parol kamida 8 belgi bo'lsin" });
+      return;
+    }
+    u.passwordHash = hashPw(String(req.body.password));
+  }
+  addAudit(req, "update", "staff", u._id);
+  res.json({ ok: true });
+});
+
+app.delete("/api/staff/:id", authMiddleware, needCenter, allow("admin"), (req: AuthedReq, res) => {
+  const idx = users.findIndex((x) => x._id === req.params.id && x.centerId === req.centerId && (x.role === "manager" || x.role === "teacher"));
+  if (idx === -1) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  const [removed] = users.splice(idx, 1);
+  addAudit(req, "delete", "staff", removed._id);
+  res.json({ ok: true });
+});
+
+// Payments & Debtors
+app.get("/api/payments/debtors", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const month = String(req.query.month || monthStr());
+  const items = calcDebtors(req.centerId!, month);
+  res.json({ items, total: items.length });
+});
+
+app.get("/api/payments", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const month = String(req.query.month || "");
+  const method = String(req.query.method || "");
+  const items = payments
+    .filter((p) => p.centerId === req.centerId && (!month || p.month === month) && (!method || p.method === method))
+    .map((p) => ({
+      ...p,
+      studentId: students.find((s) => s._id === p.studentId) ? { _id: p.studentId, fullName: students.find((s) => s._id === p.studentId)!.fullName } : null,
+      groupId: groups.find((g) => g._id === p.groupId) ? { _id: p.groupId, name: groups.find((g) => g._id === p.groupId)!.name } : null,
+    }));
+  res.json({ items, total: items.length });
+});
+
+app.post("/api/payments", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const p: PaymentDoc = {
+    _id: uid(),
+    centerId: req.centerId!,
+    studentId: String(req.body.studentId),
+    groupId: req.body.groupId || undefined,
+    amount: Number(req.body.amount) || 0,
+    method: req.body.method || "cash",
+    month: req.body.month || monthStr(),
+    note: req.body.note,
+    createdAt: new Date().toISOString(),
+  };
+  if (p.amount <= 0) {
+    res.status(400).json({ message: "Summa 0 dan katta bo'lishi kerak" });
+    return;
+  }
+  payments.unshift(p);
+  addAudit(req, "create", "payment", p._id);
+  res.status(201).json(p);
+});
+
+app.put("/api/payments/:id", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const p = payments.find((x) => x._id === req.params.id && x.centerId === req.centerId);
+  if (!p) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  for (const k of ["studentId", "groupId", "amount", "method", "month", "note"] as const) {
+    if (req.body[k] !== undefined) (p as unknown as Record<string, unknown>)[k] = req.body[k];
+  }
+  addAudit(req, "update", "payment", p._id);
+  res.json(p);
+});
+
+app.delete("/api/payments/:id", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const idx = payments.findIndex((x) => x._id === req.params.id && x.centerId === req.centerId);
+  if (idx === -1) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  const [removed] = payments.splice(idx, 1);
+  addAudit(req, "delete", "payment", removed._id);
+  res.json({ ok: true });
+});
+
+// Attendance
+app.get("/api/attendance", authMiddleware, needCenter, allow("admin", "manager", "teacher"), (req: AuthedReq, res) => {
+  const gid = String(req.query.groupId || "");
+  const g = groups.find((x) => x._id === gid && x.centerId === req.centerId);
+  if (!g) {
+    res.status(404).json({ message: "Guruh topilmadi" });
+    return;
+  }
+  if (req.role === "teacher" && g.teacherId !== req.user!._id) {
+    res.status(403).json({ message: "Bu guruh sizniki emas" });
+    return;
+  }
+  const d = String(req.query.date || todayStr());
+  res.json({ items: attendances.filter((a) => a.centerId === req.centerId && a.groupId === gid && a.date === d) });
+});
+
+app.get("/api/attendance/faces", authMiddleware, needCenter, allow("admin", "manager", "teacher"), (req: AuthedReq, res) => {
+  const gid = String(req.query.groupId || "");
+  const g = groups.find((x) => x._id === gid && x.centerId === req.centerId);
+  if (!g) {
+    res.status(404).json({ message: "Guruh topilmadi" });
+    return;
+  }
+  if (req.role === "teacher" && g.teacherId !== req.user!._id) {
+    res.status(403).json({ message: "Bu guruh sizniki emas" });
+    return;
+  }
+  const plan = plans.find((p) => p._id === req.center?.plan);
+  const faceEnabled = !!(plan?.faceId && req.center?.settings.faceId.enabled);
+  const groupStudents = students
+    .filter((s) => g.students.includes(s._id) && s.centerId === req.centerId && s.status === "active")
+    .sort((a, b) => a.fullName.localeCompare(b.fullName))
+    .map((s) => ({
+      _id: s._id,
+      fullName: s.fullName,
+      hasFace: s.hasFace,
+      descriptor: faceEnabled && s.faceConsent && s.faceDescriptor ? s.faceDescriptor : null,
+    }));
+  res.json({
+    faceEnabled,
+    settings: req.center!.settings.faceId,
+    students: groupStudents,
+  });
+});
+
+app.post("/api/attendance/bulk", authMiddleware, needCenter, allow("admin", "manager", "teacher"), (req: AuthedReq, res) => {
+  const { groupId, date = todayStr(), records } = req.body;
+  const g = groups.find((x) => x._id === groupId && x.centerId === req.centerId);
+  if (!g) {
+    res.status(404).json({ message: "Guruh topilmadi" });
+    return;
+  }
+  if (req.role === "teacher" && g.teacherId !== req.user!._id) {
+    res.status(403).json({ message: "Bu guruh sizniki emas" });
+    return;
+  }
+  if (!Array.isArray(records)) {
+    res.status(400).json({ message: "Ro'yxat noto'g'ri" });
+    return;
+  }
+  let saved = 0;
+  for (const rec of records) {
+    if (!g.students.includes(rec.studentId) || !["present", "late", "absent", "excused"].includes(rec.status)) continue;
+    const existing = attendances.find((a) => a.groupId === g._id && a.studentId === rec.studentId && a.date === date);
+    if (existing) {
+      existing.status = rec.status;
+      existing.method = rec.method === "face" ? "face" : "manual";
+    } else {
+      attendances.push({
+        _id: uid(),
+        centerId: req.centerId!,
+        groupId: g._id,
+        studentId: rec.studentId,
+        date,
+        status: rec.status,
+        method: rec.method === "face" ? "face" : "manual",
+      });
+    }
+    saved += 1;
+  }
+  addAudit(req, "attendance", "group", g._id);
+  res.json({ saved });
+});
+
+// Center Settings
+app.get("/api/settings", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const c = req.center!;
+  res.json({ ...c, plan: plans.find((p) => p._id === c.plan) || null });
+});
+
+app.put("/api/settings", authMiddleware, needCenter, allow("admin"), (req: AuthedReq, res) => {
+  const c = req.center!;
+  if (req.body.name !== undefined) c.name = req.body.name;
+  if (req.body.phone !== undefined) c.phone = req.body.phone;
+  if (req.body.address !== undefined) c.address = req.body.address;
+  if (req.body.city !== undefined) c.city = req.body.city;
+  const f = req.body.settings?.faceId;
+  if (f) {
+    if (f.enabled !== undefined) c.settings.faceId.enabled = !!f.enabled;
+    if (f.requireBlink !== undefined) c.settings.faceId.requireBlink = !!f.requireBlink;
+    if (f.threshold !== undefined) {
+      const t = Number(f.threshold);
+      if (!(t >= 0.3 && t <= 0.8)) {
+        res.status(400).json({ message: "Aniqlik chegarasi 0.3 va 0.8 orasida bo'lsin" });
+        return;
+      }
+      c.settings.faceId.threshold = t;
+    }
+  }
+  addAudit(req, "update", "settings", c._id);
+  res.json({ ...c, plan: plans.find((p) => p._id === c.plan) || null });
+});
+
+app.use("/api", (_req, res) => res.status(404).json({ message: "Topilmadi" }));
+
+const faceModelsPath = path.resolve(__dirname, "node_modules/@vladmandic/face-api/model");
+app.use("/face-models", express.static(faceModelsPath, { maxAge: "7d" }));
+
+async function start() {
+  if (process.env.NODE_ENV !== "production") {
+    const { createServer } = await import("vite");
+    const vite = await createServer({
+      server: { middlewareMode: true },
+      appType: "spa",
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, "dist");
+    app.use(express.static(distPath));
+    app.get("*", (_req, res) => res.sendFile(path.join(distPath, "index.html")));
+  }
+
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`EduManager server listening on http://localhost:${PORT}`);
+  });
+}
+
+start();

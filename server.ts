@@ -1448,23 +1448,24 @@ app.use("/api", (_req, res) => res.status(404).json({ message: "Topilmadi" }));
 const faceModelsPath = path.resolve(__dirname, "node_modules/@vladmandic/face-api/model");
 app.use("/face-models", express.static(faceModelsPath, { maxAge: "7d" }));
 
-async function start() {
-  if (process.env.NODE_ENV !== "production") {
-    const { createServer } = await import("vite");
-    const vite = await createServer({
-      server: { middlewareMode: true },
-      appType: "spa",
+if (!process.env.VERCEL) {
+  (async function start() {
+    if (process.env.NODE_ENV !== "production") {
+      const { createServer } = await import("vite");
+      const vite = await createServer({
+        server: { middlewareMode: true },
+        appType: "spa",
+      });
+      app.use(vite.middlewares);
+    } else {
+      const distPath = path.resolve(__dirname, "dist");
+      app.use(express.static(distPath));
+      app.get("*", (_req, res) => res.sendFile(path.join(distPath, "index.html")));
+    }
+    app.listen(PORT, "0.0.0.0", () => {
+      console.log(`EduManager server listening on http://localhost:${PORT}`);
     });
-    app.use(vite.middlewares);
-  } else {
-    const distPath = path.resolve(__dirname, "dist");
-    app.use(express.static(distPath));
-    app.get("*", (_req, res) => res.sendFile(path.join(distPath, "index.html")));
-  }
-
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log(`EduManager server listening on http://localhost:${PORT}`);
-  });
+  })();
 }
 
-start();
+export default app;

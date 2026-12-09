@@ -1284,3 +1284,17 @@ export async function handleLocalApi<T>(
 
   throw new ApiError("Topilmadi", 404);
 }
+
+
+export function exportLocalStoreJson(): string {
+  const raw = localStorage.getItem("edumanager_store_v1");
+  return raw ?? "{}";
+}
+
+export function importLocalStoreJson(jsonText: string): void {
+  const parsed = JSON.parse(jsonText);
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error("Noto'g'ri JSON fayl formati");
+  }
+  localStorage.setItem("edumanager_store_v1", JSON.stringify(parsed));
+}

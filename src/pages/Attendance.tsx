@@ -35,13 +35,15 @@ export default function Attendance() {
   const [method, setMethod] = useState<Record<string, "face" | "manual">>({});
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [recognizedName, setRecognizedName] = useState("");
+  const [liveHint, setLiveHint] = useState("");
   const [running, setRunning] = useState(false);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ t: string; err: boolean }>({ t: "", err: false });
 
   const video = useRef<HTMLVideoElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const runningRef = useRef(false);
   const stream = useRef<MediaStream | null>(null);
   const matcher = useRef<faceapi.FaceMatcher | null>(null);
   const blink = useRef<Record<string, { closed: boolean; ok: boolean }>>({});
@@ -49,13 +51,15 @@ export default function Attendance() {
   const infoRef = useRef<AttendanceFacesResponse | null>(null);
 
   function stop() {
+    runningRef.current = false;
     if (timer.current) {
-      clearInterval(timer.current);
+      clearTimeout(timer.current);
       timer.current = null;
     }
     stopCamera(stream.current);
     stream.current = null;
     setRunning(false);
+    setLiveHint("");
   }
 
   useEffect(() => {
@@ -112,13 +116,16 @@ export default function Attendance() {
         const need = infoRef.current.settings.requireBlink;
         const st = (blink.current[id] ||= { closed: false, ok: !need });
         const e = (ear(d.landmarks.getLeftEye()) + ear(d.landmarks.getRightEye())) / 2;
-        if (e < 0.22) st.closed = true;
-        else if (st.closed && e > 0.25) st.ok = true;
+        if (e < 0.25) st.closed = true;
+        else if (st.closed && e > 0.265) st.ok = true;
 
         if (st.ok) {
           setStatus((s) => (s[id] === "present" || s[id] === "late" ? s : { ...s, [id]: "present" }));
           setMethod((m) => ({ ...m, [id]: "face" }));
-          if (studentName) setRecognizedName(studentName);
+          if (studentName) {
+            setRecognizedName(studentName);
+            setLiveHint(`Tasdiqlandi: ${studentName}`);
+          }
           setPending((p) => {
             if (!p[id]) return p;
             const { [id]: _, ...rest } = p;
@@ -126,6 +133,9 @@ export default function Attendance() {
           });
         } else {
           setPending((p) => (p[id] ? p : { ...p, [id]: true }));
+          if (studentName) {
+            setLiveHint(`Aniqlandi: ${studentName} — ko'zingizni qisib oching`);
+          }
         }
       }
     } catch {
@@ -133,6 +143,14 @@ export default function Attendance() {
     } finally {
       busy.current = false;
     }
+  }
+
+  function scheduleLoop() {
+    if (!runningRef.current) return;
+    timer.current = setTimeout(async () => {
+      await tick();
+      scheduleLoop();
+    }, 80);
   }
 
   function buildMatcher(f: AttendanceFacesResponse) {
@@ -158,14 +176,16 @@ export default function Attendance() {
     }
 
     setMsg({ t: "Face ID modellari yuklanmoqda…", err: false });
+    setRunning(true);
     try {
       await loadModels();
       matcher.current = built;
       stream.current = await startCamera(video.current);
+      runningRef.current = true;
       setMsg({ t: "", err: false });
-      setRunning(true);
-      timer.current = setInterval(tick, 350);
+      scheduleLoop();
     } catch {
+      stop();
       setMsg({
         t: "Kamerani ochib bo'lmadi. Ruxsat bering yoki «Rasm orqali belgilash» tugmasidan foydalaning.",
         err: true,
@@ -368,9 +388,10 @@ export default function Attendance() {
                 />
                 <div className="pointer-events-none absolute left-1/2 top-1/2 h-[70%] w-[42%] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-dashed border-white/80" />
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0a1330]/90 via-[#0a1330]/50 to-transparent px-4 py-3 text-center text-xs font-medium text-white">
-                  {info.settings.requireBlink
-                    ? "Kameraga qarab, ko'zingizni qisib oching"
-                    : "Kameraga qarang"}
+                  {liveHint ||
+                    (info.settings.requireBlink
+                      ? "Kameraga qarab, ko'zingizni qisib oching"
+                      : "Kameraga qarang")}
                 </div>
               </div>
             </div>

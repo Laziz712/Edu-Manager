@@ -1,5 +1,6 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { Building2, CheckCircle2, Inbox, Phone, Search, Trash2, XCircle } from "lucide-react";
 import { motion } from "motion/react";
 import { Modal } from "../components/Modal";
 import { PasswordInput } from "../components/PasswordInput";
@@ -15,6 +16,7 @@ import type {
   PlatformPayment,
   PlatformUser,
   SuperStatsData,
+  TrialRequest,
 } from "../types/edumanager";
 
 const CENTER_STATUS: Record<Center["status"], [string, string]> = {
@@ -58,9 +60,20 @@ export function SuperDashboard() {
 
   return (
     <div className="space-y-8">
-      <div>
-        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0a1330]">Platforma holati</h1>
-        <p className="mt-1 text-sm text-slate-500">Barcha o'quv markazlar bo'yicha umumiy ko'rsatkichlar</p>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0a1330]">Platforma holati</h1>
+          <p className="mt-1 text-sm text-slate-500">Barcha o'quv markazlar bo'yicha umumiy ko'rsatkichlar</p>
+        </div>
+        {(d.trialRequestsNew ?? 0) > 0 && (
+          <Link
+            to="/super/requests"
+            className="inline-flex items-center gap-2.5 rounded-full border border-[#0a1330] bg-[#0a1330] px-4 py-2 text-xs font-semibold text-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#142352]"
+          >
+            <Inbox className="h-4 w-4" />
+            <span>{d.trialRequestsNew} ta yangi ulanish arizasi keldi</span>
+          </Link>
+        )}
       </div>
 
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
@@ -1039,3 +1052,391 @@ export function SuperSettings() {
     </div>
   );
 }
+
+const REQUEST_STATUS: Record<TrialRequest["status"], { label: string; cls: string }> = {
+  new: { label: "Yangi", cls: "border-sky-200 bg-sky-50 text-sky-800" },
+  contacted: { label: "Bog'lanildi", cls: "border-amber-200 bg-amber-50 text-amber-800" },
+  approved: { label: "Tasdiqlandi", cls: "border-emerald-200 bg-emerald-50 text-emerald-800" },
+  rejected: { label: "Rad etildi", cls: "border-rose-200 bg-rose-50 text-rose-800" },
+};
+
+function makeLoginSlug(name: string): string {
+  const clean = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "")
+    .slice(0, 14);
+  return clean ? `${clean}_admin` : "markaz_admin";
+}
+
+export function TrialRequests() {
+  const [items, setItems] = useState<TrialRequest[]>([]);
+  const [plans, setPlans] = useState<Plan[]>([]);
+  const [statusFilter, setStatusFilter] = useState("");
+  const [q, setQ] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [msg, setMsg] = useState<{ t: string; err: boolean }>({ t: "", err: false });
+  const [approveReq, setApproveReq] = useState<TrialRequest | null>(null);
+  const [approveForm, setApproveForm] = useState({
+    name: "",
+    phone: "",
+    city: "",
+    planId: "",
+    adminName: "",
+    adminLogin: "",
+    adminPassword: "",
+  });
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const qs = new URLSearchParams();
+      if (statusFilter) qs.set("status", statusFilter);
+      if (q.trim()) qs.set("q", q.trim());
+      const s = qs.toString();
+      const [reqs, planRes] = await Promise.all([
+        api<{ items: TrialRequest[] }>(`/super/trial-requests${s ? `?${s}` : ""}`),
+        plans.length ? Promise.resolve({ items: plans }) : api<{ items: Plan[] }>("/super/plans"),
+      ]);
+      setItems(reqs.items);
+      if (!plans.length) setPlans(planRes.items);
+    } catch (e) {
+      setMsg({ t: e instanceof Error ? e.message : "Yuklashda xatolik", err: true });
+    } finally {
+      setLoading(false);
+    }
+  }, [statusFilter, q, plans]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      void load();
+    }, q ? 200 : 0);
+    return () => clearTimeout(t);
+  }, [load, q]);
+
+  const setStatus = async (id: string, status: TrialRequest["status"]) => {
+    try {
+      await api(`/super/trial-requests/${id}`, { method: "PUT", body: { status } });
+      setMsg({ t: "Ariza holati yangilandi", err: false });
+      await load();
+    } catch (e) {
+      setMsg({ t: e instanceof Error ? e.message : "Xatolik", err: true });
+    }
+  };
+
+  const remove = async (id: string) => {
+    try {
+      await api(`/super/trial-requests/${id}`, { method: "DELETE" });
+      setMsg({ t: "Ariza o'chirildi", err: false });
+      await load();
+    } catch (e) {
+      setMsg({ t: e instanceof Error ? e.message : "Xatolik", err: true });
+    }
+  };
+
+  const openApprove = (req: TrialRequest) => {
+    setApproveReq(req);
+    setApproveForm({
+      name: req.centerName,
+      phone: req.phone,
+      city: req.city || "",
+      planId: plans[0]?._id || "",
+      adminName: `${req.centerName} admini`,
+      adminLogin: makeLoginSlug(req.centerName),
+      adminPassword: "",
+    });
+    setMsg({ t: "", err: false });
+  };
+
+  const submitApprove = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!approveReq) return;
+    setBusy(true);
+    try {
+      await api("/super/centers", {
+        method: "POST",
+        body: {
+          name: approveForm.name,
+          phone: approveForm.phone,
+          city: approveForm.city,
+          planId: approveForm.planId || undefined,
+          adminName: approveForm.adminName,
+          adminLogin: approveForm.adminLogin,
+          adminPassword: approveForm.adminPassword,
+        },
+      });
+      await api(`/super/trial-requests/${approveReq._id}`, {
+        method: "PUT",
+        body: { status: "approved" },
+      });
+      setApproveReq(null);
+      setMsg({ t: `«${approveForm.name}» markazi ochildi va ariza tasdiqlandi`, err: false });
+      await load();
+    } catch (e2) {
+      setMsg({ t: e2 instanceof Error ? e2.message : "Xatolik", err: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const tabs: Array<{ value: string; label: string }> = [
+    { value: "", label: "Barchasi" },
+    { value: "new", label: "Yangi" },
+    { value: "contacted", label: "Bog'lanildi" },
+    { value: "approved", label: "Tasdiqlandi" },
+    { value: "rejected", label: "Rad etildi" },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0a1330]">Kelgan arizalar</h1>
+        <p className="mt-1 text-sm text-slate-500">
+          Asosiy sahifadagi «O'quv markazingizni ulash» shaklidan kelgan barcha so'rovlar
+        </p>
+      </div>
+
+      {msg.t && (
+        <motion.div
+          initial={{ opacity: 0, y: -6 }}
+          animate={{ opacity: 1, y: 0 }}
+          className={`rounded-lg border px-4 py-3 text-sm ${
+            msg.err
+              ? "border-rose-200 bg-rose-50 font-medium text-rose-800"
+              : "border-emerald-200 bg-emerald-50 font-medium text-emerald-800"
+          }`}
+        >
+          {msg.t}
+        </motion.div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-1">
+          {tabs.map((t) => (
+            <button
+              key={t.value}
+              type="button"
+              onClick={() => setStatusFilter(t.value)}
+              className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                statusFilter === t.value
+                  ? "bg-[#0a1330] text-white"
+                  : "text-slate-600 hover:text-[#0a1330]"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative w-full sm:w-72">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Markaz, telefon yoki shahar…"
+            className="w-full rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm text-[#0a1330] focus:border-[#0a1330] focus:outline-none"
+          />
+        </div>
+      </div>
+
+      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+        {loading ? (
+          <div className="py-12 text-center text-sm text-slate-500">Yuklanmoqda…</div>
+        ) : items.length === 0 ? (
+          <div className="py-14 text-center">
+            <Inbox className="mx-auto h-9 w-9 text-slate-300" />
+            <div className="mt-2.5 text-sm font-medium text-slate-600">Hozircha kelgan arizalar yo'q</div>
+            <div className="mt-1 text-xs text-slate-400">
+              Asosiy sahifadan yangi so'rov yuborilganda shu yerda ko'rinadi
+            </div>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="px-5 py-3.5">Sana</th>
+                  <th className="px-5 py-3.5">O'quv markaz</th>
+                  <th className="px-5 py-3.5">Telefon</th>
+                  <th className="px-5 py-3.5">Shahar</th>
+                  <th className="px-5 py-3.5">Holat</th>
+                  <th className="px-5 py-3.5 text-right">Amallar</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {items.map((r) => {
+                  const st = REQUEST_STATUS[r.status] || REQUEST_STATUS.new;
+                  return (
+                    <tr key={r._id} className="transition-colors hover:bg-slate-50/80">
+                      <td className="px-5 py-3.5 font-mono text-xs text-slate-500 whitespace-nowrap">
+                        {fmtDateTime(r.createdAt)}
+                      </td>
+                      <td className="px-5 py-3.5 font-semibold text-[#0a1330]">{r.centerName}</td>
+                      <td className="px-5 py-3.5 font-mono text-xs whitespace-nowrap">
+                        <a
+                          href={`tel:${r.phone}`}
+                          className="inline-flex items-center gap-1.5 text-[#0a1330] hover:underline"
+                        >
+                          <Phone className="h-3.5 w-3.5 text-slate-400" />
+                          {r.phone}
+                        </a>
+                      </td>
+                      <td className="px-5 py-3.5 text-slate-600">{r.city || "—"}</td>
+                      <td className="px-5 py-3.5 whitespace-nowrap">
+                        <span
+                          className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${st.cls}`}
+                        >
+                          {st.label}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3.5 text-right">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          {r.status === "new" && (
+                            <button
+                              type="button"
+                              onClick={() => setStatus(r._id, "contacted")}
+                              className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 transition-colors hover:bg-amber-100 whitespace-nowrap"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Bog'lanildi
+                            </button>
+                          )}
+                          {r.status !== "approved" && (
+                            <button
+                              type="button"
+                              onClick={() => openApprove(r)}
+                              className="inline-flex items-center gap-1 rounded-md bg-[#0a1330] px-3 py-1.5 text-xs font-semibold text-white transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#142352] whitespace-nowrap"
+                            >
+                              <Building2 className="h-3.5 w-3.5" />
+                              Markaz ochish
+                            </button>
+                          )}
+                          {(r.status === "new" || r.status === "contacted") && (
+                            <button
+                              type="button"
+                              onClick={() => setStatus(r._id, "rejected")}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 whitespace-nowrap"
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                              Rad etish
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => remove(r._id)}
+                            title="O'chirish"
+                            className="inline-flex items-center rounded-md border border-rose-200 bg-white p-1.5 text-rose-700 transition-colors hover:bg-rose-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {approveReq && (
+        <Modal
+          title="Ariza asosida markaz ochish"
+          subtitle={`${approveReq.centerName} · ${approveReq.phone}`}
+          onClose={() => setApproveReq(null)}
+        >
+          <form onSubmit={submitApprove} className="space-y-4">
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-slate-600">O'quv markaz nomi</span>
+              <input
+                required
+                value={approveForm.name}
+                onChange={(e) => setApproveForm((s) => ({ ...s, name: e.target.value }))}
+                className={INPUT_CLASS}
+              />
+            </label>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-slate-600">Telefon</span>
+                <input
+                  value={approveForm.phone}
+                  onChange={(e) => setApproveForm((s) => ({ ...s, phone: e.target.value }))}
+                  className={INPUT_CLASS}
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-xs font-medium text-slate-600">Shahar</span>
+                <input
+                  value={approveForm.city}
+                  onChange={(e) => setApproveForm((s) => ({ ...s, city: e.target.value }))}
+                  className={INPUT_CLASS}
+                />
+              </label>
+            </div>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-slate-600">Tarif</span>
+              <select
+                value={approveForm.planId}
+                onChange={(e) => setApproveForm((s) => ({ ...s, planId: e.target.value }))}
+                className={INPUT_CLASS}
+              >
+                {plans.map((p) => (
+                  <option key={p._id} value={p._id}>
+                    {p.name} ({som(p.price)})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-slate-600">Admin ismi</span>
+              <input
+                value={approveForm.adminName}
+                onChange={(e) => setApproveForm((s) => ({ ...s, adminName: e.target.value }))}
+                className={INPUT_CLASS}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-slate-600">Admin logini</span>
+              <input
+                required
+                value={approveForm.adminLogin}
+                onChange={(e) => setApproveForm((s) => ({ ...s, adminLogin: e.target.value }))}
+                className={INPUT_CLASS}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-slate-600">
+                Admin paroli (kamida 8 belgi)
+              </span>
+              <PasswordInput
+                required
+                minLength={8}
+                value={approveForm.adminPassword}
+                onChange={(e) => setApproveForm((s) => ({ ...s, adminPassword: e.target.value }))}
+                className={INPUT_CLASS}
+              />
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setApproveReq(null)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-[#0a1330] hover:bg-slate-100"
+              >
+                Bekor qilish
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-full bg-[#0a1330] px-5 py-2 text-sm font-semibold text-white transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#142352] disabled:opacity-60"
+              >
+                {busy ? "Ochilmoqda…" : "Markazni ochish"}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+    </div>
+  );
+}
+

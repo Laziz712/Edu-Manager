@@ -5,6 +5,7 @@ import {
   CreditCard,
   FileClock,
   GraduationCap,
+  Inbox,
   Layers,
   LayoutDashboard,
   LogOut,
@@ -53,6 +54,7 @@ const NAV: Record<UserRole, NavItem[]> = {
   ],
   superadmin: [
     { to: "/super", label: "Bosh sahifa", icon: LayoutDashboard },
+    { to: "/super/requests", label: "Kelgan arizalar", icon: Inbox },
     { to: "/super/centers", label: "O'quv markazlar", icon: Building2 },
     { to: "/super/plans", label: "Tariflar", icon: Package },
     { to: "/super/payments", label: "To'lovlar", icon: Receipt },

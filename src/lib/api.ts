@@ -1,3 +1,8 @@
+import { ApiError } from "./apiError";
+import { handleLocalApi } from "./localApi";
+
+export { ApiError };
+
 const get = (k: string) => localStorage.getItem(k);
 
 export const setTokens = (accessToken: string, refreshToken?: string | null) => {
@@ -27,31 +32,77 @@ const send = (path: string, opts: ApiOptions = {}) => {
 };
 
 let refreshing: Promise<boolean> | null = null;
+let useLocalBackend = false;
 
 async function refresh(): Promise<boolean> {
   const rt = get("rt");
   if (!rt) return false;
-  const r = await fetch("/api/auth/refresh", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ refreshToken: rt }),
-  });
-  if (!r.ok) return false;
-  const d = await r.json();
-  setTokens(d.accessToken, d.refreshToken);
-  return true;
-}
-
-export class ApiError extends Error {
-  status: number;
-  constructor(message: string, status: number) {
-    super(message);
-    this.status = status;
+  try {
+    const r = await fetch("/api/auth/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: rt }),
+    });
+    const ct = r.headers.get("content-type") || "";
+    if (!ct.includes("application/json") || r.status === 405) {
+      useLocalBackend = true;
+      const d = await handleLocalApi<{ accessToken: string; refreshToken: string }>("/auth/refresh", {
+        method: "POST",
+        body: { refreshToken: rt },
+      });
+      setTokens(d.accessToken, d.refreshToken);
+      return true;
+    }
+    if (!r.ok) return false;
+    const d = await r.json();
+    setTokens(d.accessToken, d.refreshToken);
+    return true;
+  } catch {
+    return false;
   }
 }
 
 export async function api<T = unknown>(path: string, opts?: ApiOptions): Promise<T> {
-  let r = await send(path, opts);
+  const token = get("at");
+  // If we already detected static hosting (e.g. Vercel without Express) or a local token is active, use localApi directly.
+  if (useLocalBackend || (token && token.startsWith("local."))) {
+    try {
+      return await handleLocalApi<T>(path, opts);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401 && !path.startsWith("/auth/login")) {
+        clearTokens();
+        if (window.location.pathname !== "/login") {
+          window.location.href = "/login";
+        }
+      }
+      throw err;
+    }
+  }
+
+  let r: Response;
+  try {
+    r = await send(path, opts);
+  } catch {
+    useLocalBackend = true;
+    return handleLocalApi<T>(path, opts);
+  }
+
+  const ct = r.headers.get("content-type") || "";
+  if (!ct.includes("application/json") || r.status === 405) {
+    useLocalBackend = true;
+    try {
+      return await handleLocalApi<T>(path, opts);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401 && !path.startsWith("/auth/login")) {
+        clearTokens();
+        if (window.location.pathname !== "/login") {
+          window.location.href = "/login";
+        }
+      }
+      throw err;
+    }
+  }
+
   if (r.status === 401 && !path.startsWith("/auth/login") && get("rt")) {
     refreshing ||= refresh().finally(() => {
       refreshing = null;

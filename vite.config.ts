@@ -9,9 +9,8 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
+      // Copies src/assets and @vladmandic/face-api models into dist/ so
+      // root-relative URLs like "/face-models/..." resolve in production/Vercel builds.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
@@ -24,6 +23,22 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+
+          const faceModelSrc = path.resolve(__dirname, 'node_modules/@vladmandic/face-api/model');
+          const faceModelDist = path.resolve(distDir, 'face-models');
+          if (fs.existsSync(distDir) && fs.existsSync(faceModelSrc)) {
+            fs.mkdirSync(faceModelDist, {recursive: true});
+            const neededPrefixes = [
+              'tiny_face_detector_model',
+              'face_landmark_68_model',
+              'face_recognition_model',
+            ];
+            for (const file of fs.readdirSync(faceModelSrc)) {
+              if (neededPrefixes.some((p) => file.startsWith(p))) {
+                fs.copyFileSync(path.join(faceModelSrc, file), path.join(faceModelDist, file));
+              }
+            }
           }
         },
       },

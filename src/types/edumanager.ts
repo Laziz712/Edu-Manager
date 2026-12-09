@@ -166,6 +166,17 @@ export interface SuperStatsData {
     phone?: string;
   }>;
   revenue: Array<{ _id: string; sum: number }>;
+  trialRequestsNew?: number;
+}
+
+export interface TrialRequest {
+  _id: string;
+  centerName: string;
+  phone: string;
+  city?: string;
+  status: "new" | "contacted" | "approved" | "rejected";
+  note?: string;
+  createdAt: string;
 }
 
 export interface CenterDetailData {

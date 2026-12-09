@@ -15,6 +15,7 @@ import {
   PlatformPayments,
   SuperDashboard,
   SuperSettings,
+  TrialRequests,
   Users,
 } from "./pages/SuperPages";
 import { Debtors, Groups, Payments, Staff, Students } from "./pages/TenantPages";
@@ -74,6 +75,7 @@ export default function App() {
           <Route path="debtors" element={guard(AM, <Debtors />)} />
           <Route path="settings" element={guard(A, <Settings />)} />
           <Route path="super" element={guard(S, <SuperDashboard />)} />
+          <Route path="super/requests" element={guard(S, <TrialRequests />)} />
           <Route path="super/centers" element={guard(S, <Centers />)} />
           <Route path="super/plans" element={guard(S, <Plans />)} />
           <Route path="super/payments" element={guard(S, <PlatformPayments />)} />

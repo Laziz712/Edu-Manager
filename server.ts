@@ -541,7 +541,17 @@ app.get("/api/public/settings", (_req, res) => {
   res.json(globalSettings);
 });
 
-const trialRequests: Array<{ _id: string; centerName: string; phone: string; city?: string; createdAt: string }> = [];
+interface TrialRequestDoc {
+  _id: string;
+  centerName: string;
+  phone: string;
+  city?: string;
+  status: "new" | "contacted" | "approved" | "rejected";
+  note?: string;
+  createdAt: string;
+}
+
+const trialRequests: TrialRequestDoc[] = [];
 app.post("/api/public/trial-request", (req, res) => {
   const centerName = String(req.body.centerName || "").trim();
   const phone = String(req.body.phone || "").trim();
@@ -550,7 +560,14 @@ app.post("/api/public/trial-request", (req, res) => {
     res.status(400).json({ message: "Iltimos, markaz nomi va to'g'ri telefon raqamini kiriting." });
     return;
   }
-  const item = { _id: uid(), centerName, phone, city, createdAt: new Date().toISOString() };
+  const item: TrialRequestDoc = {
+    _id: uid(),
+    centerName,
+    phone,
+    city,
+    status: "new",
+    createdAt: new Date().toISOString(),
+  };
   trialRequests.unshift(item);
   res.status(201).json({ ok: true, id: item._id });
 });
@@ -663,6 +680,7 @@ app.get("/api/super/stats", authMiddleware, superOnly, (_req, res) => {
     mrr,
     expiring,
     revenue,
+    trialRequestsNew: trialRequests.filter((r) => r.status === "new").length,
   });
 });
 
@@ -967,6 +985,48 @@ app.put("/api/super/settings", authMiddleware, superOnly, (req: AuthedReq, res) 
   }
   addAudit(req, "update", "global_settings");
   res.json(globalSettings);
+});
+
+app.get("/api/super/trial-requests", authMiddleware, superOnly, (req, res) => {
+  const q = String(req.query.q || "").toLowerCase();
+  const status = String(req.query.status || "");
+  const items = trialRequests.filter(
+    (r) =>
+      (!status || r.status === status) &&
+      (!q || [r.centerName, r.phone, r.city, r.note].some((v) => v?.toLowerCase().includes(q)))
+  );
+  res.json({
+    items,
+    total: items.length,
+    unreadCount: trialRequests.filter((r) => r.status === "new").length,
+  });
+});
+
+app.put("/api/super/trial-requests/:id", authMiddleware, superOnly, (req: AuthedReq, res) => {
+  const item = trialRequests.find((r) => r._id === req.params.id);
+  if (!item) {
+    res.status(404).json({ message: "Ariza topilmadi" });
+    return;
+  }
+  if (req.body.status && ["new", "contacted", "approved", "rejected"].includes(req.body.status)) {
+    item.status = req.body.status;
+  }
+  if (req.body.note !== undefined) {
+    item.note = String(req.body.note);
+  }
+  addAudit(req, "update", "trial_request", item._id);
+  res.json(item);
+});
+
+app.delete("/api/super/trial-requests/:id", authMiddleware, superOnly, (req: AuthedReq, res) => {
+  const idx = trialRequests.findIndex((r) => r._id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ message: "Ariza topilmadi" });
+    return;
+  }
+  const [removed] = trialRequests.splice(idx, 1);
+  addAudit(req, "delete", "trial_request", removed._id);
+  res.json({ ok: true });
 });
 
 // Tenant routes
@@ -1448,24 +1508,23 @@ app.use("/api", (_req, res) => res.status(404).json({ message: "Topilmadi" }));
 const faceModelsPath = path.resolve(__dirname, "node_modules/@vladmandic/face-api/model");
 app.use("/face-models", express.static(faceModelsPath, { maxAge: "7d" }));
 
-if (!process.env.VERCEL) {
-  (async function start() {
-    if (process.env.NODE_ENV !== "production") {
-      const { createServer } = await import("vite");
-      const vite = await createServer({
-        server: { middlewareMode: true },
-        appType: "spa",
-      });
-      app.use(vite.middlewares);
-    } else {
-      const distPath = path.resolve(__dirname, "dist");
-      app.use(express.static(distPath));
-      app.get("*", (_req, res) => res.sendFile(path.join(distPath, "index.html")));
-    }
-    app.listen(PORT, "0.0.0.0", () => {
-      console.log(`EduManager server listening on http://localhost:${PORT}`);
+async function start() {
+  if (process.env.NODE_ENV !== "production") {
+    const { createServer } = await import("vite");
+    const vite = await createServer({
+      server: { middlewareMode: true },
+      appType: "spa",
     });
-  })();
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, "dist");
+    app.use(express.static(distPath));
+    app.get("*", (_req, res) => res.sendFile(path.join(distPath, "index.html")));
+  }
+
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`EduManager server listening on http://localhost:${PORT}`);
+  });
 }
 
-export default app;
+start();

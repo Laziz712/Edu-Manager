@@ -171,7 +171,7 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
           </div>
         )}
 
-        <label className="flex items-start gap-2.5 text-xs leading-relaxed text-slate-700 cursor-pointer">
+        <label className="flex items-start gap-2.5 text-xs leading-relaxed text-slate-700 cursor-pointer rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
           <input
             type="checkbox"
             checked={consent}
@@ -183,6 +183,12 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
             saqlashga rozilik berdi
           </span>
         </label>
+
+        {samples.length > 0 && !consent && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+            Saqlash tugmasi faol bo'lishi uchun yuqoridagi rozilik belgisini qo'ying.
+          </div>
+        )}
 
         <input
           ref={fileRef}

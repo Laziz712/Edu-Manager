@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Building2, CheckCircle2, Inbox, Phone, Search, Trash2, XCircle } from "lucide-react";
 import { motion } from "motion/react";
+import DeviceSyncCard from "../components/DeviceSyncCard";
 import { Modal } from "../components/Modal";
 import { PasswordInput } from "../components/PasswordInput";
 import Resource from "../components/Resource";
@@ -1049,6 +1050,8 @@ export function SuperSettings() {
           </button>
         </motion.form>
       </div>
+
+      <DeviceSyncCard />
     </div>
   );
 }

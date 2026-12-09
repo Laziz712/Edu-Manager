@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "motion/react";
+import PayDebtModal, { type PayDebtTarget } from "../components/PayDebtModal";
 import { api, som } from "../lib/api";
 import type { DashboardData } from "../types/edumanager";
 
@@ -9,12 +10,17 @@ const EASE = [0.22, 1, 0.36, 1] as const;
 export default function Dashboard() {
   const [d, setD] = useState<DashboardData | null>(null);
   const [err, setErr] = useState("");
+  const [payTarget, setPayTarget] = useState<PayDebtTarget | null>(null);
 
-  useEffect(() => {
+  const load = useCallback(() => {
     api<DashboardData>("/dashboard")
       .then(setD)
       .catch((e) => setErr(e instanceof Error ? e.message : "Yuklashda xatolik"));
   }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
 
   if (err) {
     return (
@@ -201,8 +207,25 @@ export default function Dashboard() {
                     <div className="truncate text-sm font-semibold text-[#0a1330]">{x.fullName}</div>
                     <div className="mt-0.5 truncate text-xs text-slate-500">{x.groupName}</div>
                   </div>
-                  <div className="shrink-0 font-mono text-xs font-semibold tabular-nums text-rose-700">
-                    {som(x.owed)}
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="font-mono text-xs font-semibold tabular-nums text-rose-700">
+                      {som(x.owed)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPayTarget({
+                          studentId: x.studentId,
+                          studentName: x.fullName,
+                          groupId: x.groupId,
+                          groupName: x.groupName,
+                          owed: x.owed,
+                        })
+                      }
+                      className="rounded-md bg-[#0a1330] px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#142352]"
+                    >
+                      To'lash
+                    </button>
                   </div>
                 </div>
               ))}
@@ -210,6 +233,17 @@ export default function Dashboard() {
           )}
         </motion.section>
       </div>
+
+      {payTarget && (
+        <PayDebtModal
+          target={payTarget}
+          onClose={() => setPayTarget(null)}
+          onDone={() => {
+            setPayTarget(null);
+            load();
+          }}
+        />
+      )}
     </div>
   );
 }

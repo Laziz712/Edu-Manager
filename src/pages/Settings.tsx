@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { motion } from "motion/react";
+import DeviceSyncCard from "../components/DeviceSyncCard";
 import { PasswordInput } from "../components/PasswordInput";
 import { useAuth } from "../context/AuthContext";
 import { api, fmtDate } from "../lib/api";
@@ -244,6 +245,8 @@ export default function Settings() {
           </button>
         </motion.form>
       </div>
+
+      <DeviceSyncCard />
     </div>
   );
 }

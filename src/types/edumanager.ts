@@ -53,6 +53,14 @@ export interface Center {
   };
 }
 
+export interface StudentGroupDebt {
+  groupId: string;
+  groupName: string;
+  monthlyPrice: number;
+  paid: number;
+  owed: number;
+}
+
 export interface Student {
   _id: string;
   fullName: string;
@@ -62,6 +70,9 @@ export interface Student {
   status: "active" | "frozen" | "left";
   note?: string;
   hasFace: boolean;
+  owed?: number;
+  paidThisMonth?: number;
+  groupDebts?: StudentGroupDebt[];
   createdAt?: string;
 }
 
@@ -107,6 +118,26 @@ export interface Debtor {
   groupId: string;
   groupName: string;
   owed: number;
+}
+
+export interface PaymentStatsData {
+  month: string;
+  totalCollected: number;
+  totalExpected: number;
+  totalDebt: number;
+  debtorsCount: number;
+  paymentsCount: number;
+  collectionRate: number;
+  byMethod: Array<{
+    method: Payment["method"];
+    amount: number;
+    count: number;
+  }>;
+  monthlyTrend: Array<{
+    month: string;
+    amount: number;
+    count: number;
+  }>;
 }
 
 export interface DashboardData {

@@ -88,7 +88,10 @@ export async function api<T = unknown>(path: string, opts?: ApiOptions): Promise
   }
 
   const ct = r.headers.get("content-type") || "";
-  if (!ct.includes("application/json") || r.status === 405) {
+  const isCoreMissing =
+    r.status === 404 &&
+    (path === "/auth/login" || path === "/public/settings" || path === "/auth/me");
+  if (!ct.includes("application/json") || r.status === 405 || isCoreMissing) {
     useLocalBackend = true;
     try {
       return await handleLocalApi<T>(path, opts);

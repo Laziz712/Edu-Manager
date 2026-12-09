@@ -31,7 +31,7 @@ export default function Login() {
     setBusy(true);
     setErr("");
     try {
-      await login(form.login, form.password);
+      await login(form.login.trim(), form.password);
       nav("/");
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "Kirishda xatolik yuz berdi");
@@ -119,6 +119,9 @@ export default function Login() {
                 value={form.login}
                 onChange={(e) => setForm({ ...form, login: e.target.value })}
                 autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 required
                 placeholder="Loginingizni kiriting"
                 className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-[#0a1330] placeholder:text-slate-400 transition-colors focus:border-[#0a1330] focus:outline-none focus:ring-2 focus:ring-[#0a1330]/10"

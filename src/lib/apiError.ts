@@ -1,4 +1,14 @@
-import { ApiError } from "./apiError";
+export class ApiError extends Error {
+  status: number;
+  data?: unknown;
+
+  constructor(message: string, status = 500, data?: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.data = data;
+  }
+}
 
 const STORE_KEY = "edumanager_store_v1";
 const DAY = 86400000;

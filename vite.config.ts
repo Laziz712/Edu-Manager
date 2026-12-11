@@ -31,6 +31,7 @@ export default defineConfig(() => {
             fs.mkdirSync(faceModelDist, {recursive: true});
             const neededPrefixes = [
               'tiny_face_detector_model',
+              'ssd_mobilenetv1_model',
               'face_landmark_68_model',
               'face_recognition_model',
             ];

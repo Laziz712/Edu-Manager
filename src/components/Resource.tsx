@@ -23,6 +23,8 @@ export interface FieldDef {
   label: string;
   type?: "text" | "number" | "password" | "date" | "time" | "textarea" | "select" | "multi" | "days" | "bool";
   required?: boolean;
+  minLength?: number;
+  placeholder?: string;
   default?: unknown;
   createOnly?: boolean;
   options?: Array<[string, string]>;
@@ -349,7 +351,8 @@ export default function Resource<T extends { _id?: string }>({
           <PasswordInput
             value={String(val ?? "")}
             required={f.required}
-            minLength={!edit?._id || String(val || "").length > 0 ? 8 : undefined}
+            minLength={!edit?._id || String(val || "").length > 0 ? (f.minLength ?? 8) : undefined}
+            placeholder={f.placeholder}
             onChange={(e) => set(e.target.value)}
             className={INPUT_CLASS}
           />
@@ -367,6 +370,7 @@ export default function Resource<T extends { _id?: string }>({
           type={f.type || "text"}
           value={String(val ?? "")}
           required={f.required}
+          placeholder={f.placeholder}
           onChange={(e) => set(e.target.value)}
           className={INPUT_CLASS}
         />

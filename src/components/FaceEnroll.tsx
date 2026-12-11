@@ -1,13 +1,16 @@
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import { Camera, Check, Trash2, Upload } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { Camera, Check, RefreshCw, Trash2, Upload } from "lucide-react";
 import { api } from "../lib/api";
 import {
   detOptions,
   detectSingleFromFile,
+  euclideanDistance,
   faceapi,
+  l2Normalize,
   loadModels,
   startCamera,
   stopCamera,
+  type FacingMode,
 } from "../lib/face";
 import type { Student } from "../types/edumanager";
 import { Modal } from "./Modal";
@@ -26,39 +29,66 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [samples, setSamples] = useState<number[][]>([]);
   const [consent, setConsent] = useState(false);
+  const [facing, setFacing] = useState<FacingMode>("user");
   const [msg, setMsg] = useState("Face ID modellari va kamera ochilmoqda…");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [modelsReady, setModelsReady] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
 
+  const bootCamera = useCallback(async (mode: FacingMode, isCancelled?: () => boolean) => {
+    setCameraReady(false);
+    stopCamera(stream.current);
+    stream.current = null;
+    try {
+      await loadModels();
+      if (isCancelled?.()) return;
+      setModelsReady(true);
+      if (!video.current) return;
+      stream.current = await startCamera(video.current, mode);
+      if (isCancelled?.()) {
+        stopCamera(stream.current);
+        return;
+      }
+      setMsg("");
+      setErr("");
+      setCameraReady(true);
+    } catch {
+      if (!isCancelled?.()) {
+        setMsg("Kamera ulanmadi — pastdan rasm yuklashingiz ham mumkin");
+        setErr(
+          "Kamera ochilmadi (ruxsat yo'q yoki tanlangan kamera topilmadi). Boshqa kamerani tanlang yoki rasm yuklang."
+        );
+      }
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      try {
-        await loadModels();
-        if (cancelled) return;
-        setModelsReady(true);
-        if (!video.current) return;
-        stream.current = await startCamera(video.current);
-        if (cancelled) {
-          stopCamera(stream.current);
-          return;
-        }
-        setMsg("");
-        setCameraReady(true);
-      } catch {
-        if (!cancelled) {
-          setMsg("Kamera ulanmadi — pastdan rasm yuklashingiz ham mumkin");
-          setErr("Kamera ochilmadi (ruxsat yo'q yoki kamera ulanmagan). Yuz rasmini yuklab ham ro'yxatga olishingiz mumkin.");
-        }
-      }
-    })();
+    void bootCamera(facing, () => cancelled);
     return () => {
       cancelled = true;
       stopCamera(stream.current);
     };
-  }, []);
+  }, [facing, bootCamera]);
+
+  const toggleFacing = () => {
+    setFacing((prev) => (prev === "user" ? "environment" : "user"));
+  };
+
+  const acceptSample = (rawDesc: Float32Array) => {
+    const normalized = l2Normalize(Array.from(rawDesc));
+    if (samples.length > 0) {
+      const dist = euclideanDistance(samples[0], normalized);
+      if (dist > 0.40) {
+        setErr(
+          "Bu namuna birinchi olingan yuzga yetarlicha mos kelmadi. Iltimos, ayni shu o'quvchini aniqroq yorug'likda qayta oling."
+        );
+        return;
+      }
+    }
+    setSamples((s) => [...s, normalized].slice(0, NEED));
+  };
 
   const capture = async () => {
     if (!video.current || !cameraReady) return;
@@ -71,8 +101,10 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
         .withFaceDescriptor();
       if (!det) {
         setErr("Yuz topilmadi. Kameraga to'g'ri qarang va yorug'likni tekshiring.");
+      } else if (det.detection.box.width < 80 || det.detection.box.height < 80) {
+        setErr("Yuz juda uzoqda. Kameraga biroz yaqinroq keling.");
       } else {
-        setSamples((s) => [...s, Array.from(det.descriptor)]);
+        acceptSample(det.descriptor);
       }
     } catch {
       setErr("Yuzni tahlil qilishda xatolik yuz berdi.");
@@ -92,11 +124,7 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
       if (!det) {
         setErr("Yuklangan rasmda yuz topilmadi. Aniqroq portret rasm tanlang.");
       } else {
-        const desc = Array.from(det.descriptor);
-        setSamples((s) => {
-          const next = [...s, desc];
-          return next.slice(0, NEED);
-        });
+        acceptSample(det.descriptor);
       }
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "Rasmni tahlil qilishda xatolik yuz berdi.");
@@ -109,9 +137,10 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
     if (samples.length === 0) return;
     setBusy(true);
     setErr("");
-    const avg = samples[0].map(
+    const rawAvg = samples[0].map(
       (_, i) => samples.reduce((sum, item) => sum + item[i], 0) / samples.length
     );
+    const avg = l2Normalize(rawAvg);
     try {
       await api(`/students/${student._id}/face`, {
         method: "POST",
@@ -145,16 +174,31 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
       onClose={onClose}
     >
       <div className="space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-slate-600">
+            Kamera: {facing === "user" ? "Old kamera" : "Orqa kamera"}
+          </span>
+          <button
+            type="button"
+            onClick={toggleFacing}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#0a1330] transition-colors hover:bg-slate-100 disabled:opacity-50"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            {facing === "user" ? "Orqa kameraga o'tish" : "Old kameraga o'tish"}
+          </button>
+        </div>
+
         <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-[#0a1330] border border-slate-200">
           <video
             ref={video}
             muted
             playsInline
-            className="h-full w-full -scale-x-100 object-cover"
+            className={`h-full w-full object-cover ${facing === "user" ? "-scale-x-100" : ""}`}
           />
           <div className="pointer-events-none absolute left-1/2 top-1/2 h-[70%] w-[44%] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-dashed border-white/75" />
           <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0a1330]/90 via-[#0a1330]/50 to-transparent px-4 py-3 text-center text-xs font-medium text-white">
-            {msg || `Namuna: ${samples.length}/${NEED} · Har safar boshni biroz burib oling`}
+            {msg || `Namuna: ${samples.length}/${NEED} · Yuzingizni ramka ichida ushlang`}
           </div>
         </div>
 

@@ -26,12 +26,19 @@ export default function Login() {
 
   if (user) return <Navigate to="/" replace />;
 
+  const normalizeLoginInput = (v: string) =>
+    v
+      .replace(/[\u200B-\u200D\uFEFF]/g, "")
+      .replace(/[\u2010-\u2015\u2212]/g, "-")
+      .toLowerCase()
+      .trim();
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setErr("");
     try {
-      await login(form.login.trim(), form.password);
+      await login(normalizeLoginInput(form.login), form.password);
       nav("/");
     } catch (e2) {
       setErr(e2 instanceof Error ? e2.message : "Kirishda xatolik yuz berdi");
@@ -73,9 +80,9 @@ export default function Login() {
 
           <ul className="mt-10 space-y-2.5 border-t border-white/15 pt-6 text-xs text-slate-200">
             {[
-              "Admin, Menejer, O'qituvchi va SuperAdmin kirishi",
-              "Kamera va rasm orqali Face ID davomat",
-              "Real vaqtda qarzdorlik va to'lovlar hisoboti",
+              "Admin, Menejer, O'qituvchi, O'quvchi va SuperAdmin kirishi",
+              "Old va orqa kamera hamda rasm orqali Face ID davomat",
+              "Real vaqtda qarzdorlik, baholar va to'lovlar hisoboti",
             ].map((item, idx) => (
               <motion.li
                 key={item}

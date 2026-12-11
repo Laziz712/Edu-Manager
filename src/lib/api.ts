@@ -19,9 +19,13 @@ interface ApiOptions {
   body?: unknown;
 }
 
+const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) || "").replace(/\/+$/, "");
+
+const apiUrl = (path: string) => `${API_BASE}/api${path}`;
+
 const send = (path: string, opts: ApiOptions = {}) => {
   const token = get("at");
-  return fetch("/api" + path, {
+  return fetch(apiUrl(path), {
     method: opts.method || "GET",
     headers: {
       "Content-Type": "application/json",
@@ -38,7 +42,7 @@ async function refresh(): Promise<boolean> {
   const rt = get("rt");
   if (!rt) return false;
   try {
-    const r = await fetch("/api/auth/refresh", {
+    const r = await fetch(apiUrl("/auth/refresh"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ refreshToken: rt }),

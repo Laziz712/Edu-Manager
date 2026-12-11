@@ -1,14 +1,19 @@
+import { useState, type ComponentType } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   AlertCircle,
+  Award,
   Building2,
+  CalendarCheck,
   CreditCard,
   FileClock,
   GraduationCap,
   Inbox,
+  KeyRound,
   Layers,
   LayoutDashboard,
   LogOut,
+  Menu,
   MessageSquare,
   Package,
   Receipt,
@@ -18,9 +23,9 @@ import {
   Trophy,
   UserCheck,
   Users,
+  X,
 } from "lucide-react";
-import { motion } from "motion/react";
-import type { ComponentType } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { useAuth } from "../context/AuthContext";
 import type { UserRole } from "../types/edumanager";
 
@@ -59,6 +64,13 @@ const NAV: Record<UserRole, NavItem[]> = {
     { to: "/groups", label: "Guruhlarim", icon: Layers },
     { to: "/students", label: "O'quvchilar", icon: Users },
   ],
+  student: [
+    { to: "/", label: "Kabinetim", icon: LayoutDashboard },
+    { to: "/student/attendance", label: "Davomatim", icon: CalendarCheck },
+    { to: "/student/grades", label: "Baholarim", icon: Award },
+    { to: "/student/payments", label: "To'lovlarim", icon: CreditCard },
+    { to: "/student/password", label: "Parolni almashtirish", icon: KeyRound },
+  ],
   superadmin: [
     { to: "/super", label: "Bosh sahifa", icon: LayoutDashboard },
     { to: "/super/requests", label: "Kelgan arizalar", icon: Inbox },
@@ -76,12 +88,14 @@ const ROLE_UZ: Record<UserRole, string> = {
   admin: "Markaz admini",
   manager: "Menejer",
   teacher: "O'qituvchi",
+  student: "O'quvchi",
 };
 
 export default function Layout() {
   const { user, center, impersonating, logout, stopImpersonate } = useAuth();
   const nav = useNavigate();
   const location = useLocation();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   if (!user) return null;
 
@@ -89,11 +103,13 @@ export default function Layout() {
   const items = NAV[user.role] || [];
 
   const handleExitImpersonate = async () => {
+    setMobileMenuOpen(false);
     await stopImpersonate();
     nav("/super/centers");
   };
 
   const handleLogout = async () => {
+    setMobileMenuOpen(false);
     await logout();
     nav("/");
   };
@@ -170,48 +186,85 @@ export default function Layout() {
           </div>
         </aside>
 
-        {/* Mobile navigation */}
-        <header className="sticky top-0 z-30 flex flex-col gap-2 bg-[#0a1330] px-4 py-2.5 text-white md:hidden">
-          <div className="flex items-center justify-between gap-3">
-            <div className="inline-flex items-center gap-2">
-              <span className="grid h-7 w-7 place-items-center rounded-md bg-white text-[#0a1330]">
+        {/* Mobile top header with Burger Menu */}
+        <header className="sticky top-0 z-30 bg-[#0a1330] text-white md:hidden">
+          <div className="flex items-center justify-between gap-3 px-4 py-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-white text-[#0a1330]">
                 <GraduationCap className="h-4 w-4" />
               </span>
-              <span className="text-base font-bold tracking-tight whitespace-nowrap shrink-0">
-                EduManager
-              </span>
+              <div className="min-w-0">
+                <div className="text-sm font-bold tracking-tight text-white leading-tight truncate">
+                  EduManager
+                </div>
+                <div className="text-[11px] text-slate-300 truncate">
+                  {isSuper ? "Platforma boshqaruvi" : center?.name || ROLE_UZ[user.role]}
+                </div>
+              </div>
             </div>
+
             <button
               type="button"
-              onClick={handleLogout}
-              className="flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-white hover:text-[#0a1330] whitespace-nowrap shrink-0"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label={mobileMenuOpen ? "Menyuni yopish" : "Menyuni ochish"}
+              aria-expanded={mobileMenuOpen}
+              className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/20 bg-white/10 text-white transition-colors hover:bg-white hover:text-[#0a1330] shrink-0"
             >
-              <LogOut className="h-3.5 w-3.5" />
-              Chiqish
+              {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
           </div>
-          <nav className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-            {items.map(({ to, label }) => (
-              <NavLink
-                key={to}
-                to={to}
-                end={to === "/" || to === "/super"}
-                className={({ isActive }) =>
-                  `rounded-md px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                    isActive
-                      ? "bg-white text-[#0a1330] font-semibold"
-                      : "text-slate-300 hover:bg-white/10 hover:text-white"
-                  }`
-                }
+
+          <AnimatePresence>
+            {mobileMenuOpen && (
+              <motion.div
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: "auto" }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.2 }}
+                className="overflow-hidden border-t border-white/15 bg-[#0a1330]"
               >
-                {label}
-              </NavLink>
-            ))}
-          </nav>
+                <nav className="grid grid-cols-1 gap-1 px-4 py-3 max-h-[75vh] overflow-y-auto">
+                  {items.map(({ to, label, icon: Icon }) => (
+                    <NavLink
+                      key={to}
+                      to={to}
+                      end={to === "/" || to === "/super"}
+                      onClick={() => setMobileMenuOpen(false)}
+                      className={({ isActive }) =>
+                        `flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors ${
+                          isActive
+                            ? "bg-white text-[#0a1330] font-semibold"
+                            : "text-slate-200 hover:bg-white/10 hover:text-white"
+                        }`
+                      }
+                    >
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span>{label}</span>
+                    </NavLink>
+                  ))}
+
+                  <div className="mt-2 border-t border-white/15 pt-3 space-y-2.5">
+                    <div className="px-1">
+                      <div className="text-sm font-semibold text-white">{user.name}</div>
+                      <div className="text-xs text-slate-300">{ROLE_UZ[user.role]}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      className="flex w-full items-center justify-center gap-2 rounded-full border border-white/20 bg-white/10 px-4 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-white hover:text-[#0a1330]"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      Tizimdan chiqish
+                    </button>
+                  </div>
+                </nav>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </header>
 
         <div className="min-w-0 flex-1">
-          <main className="w-full max-w-none px-5 py-6 sm:px-8 sm:py-8 lg:px-10">
+          <main className="w-full max-w-none px-4 py-6 sm:px-8 sm:py-8 lg:px-10">
             <motion.div
               key={location.pathname}
               initial={{ opacity: 0, y: 10 }}

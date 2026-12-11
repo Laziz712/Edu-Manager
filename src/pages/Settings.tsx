@@ -35,7 +35,7 @@ export default function Settings() {
     return <div className="text-sm text-slate-500">Yuklanmoqda…</div>;
   }
 
-  const face = c.settings?.faceId || { enabled: false, threshold: 0.5, requireBlink: true };
+  const face = c.settings?.faceId || { enabled: false, threshold: 0.38, requireBlink: true };
   const setFace = (k: "enabled" | "threshold" | "requireBlink", v: boolean | number) =>
     setC({ ...c, settings: { ...c.settings, faceId: { ...face, [k]: v } } });
 
@@ -183,18 +183,21 @@ export default function Settings() {
               <div className="mb-1 flex items-center justify-between text-xs text-slate-600">
                 <span>Aniqlik chegarasi (past qiymat qat'iyroq)</span>
                 <span className="font-mono font-semibold tabular-nums text-[#0a1330]">
-                  {Number(face.threshold ?? 0.5).toFixed(2)}
+                  {Number(face.threshold ?? 0.38).toFixed(2)}
                 </span>
               </div>
               <input
                 type="range"
-                min="0.3"
-                max="0.8"
-                step="0.05"
-                value={face.threshold ?? 0.5}
+                min="0.28"
+                max="0.55"
+                step="0.02"
+                value={Math.min(0.55, Math.max(0.28, Number(face.threshold ?? 0.38)))}
                 onChange={(e) => setFace("threshold", Number(e.target.value))}
                 className="w-full accent-[#0a1330]"
               />
+              <p className="mt-1 text-[11px] text-slate-500">
+                Yaqin qarindoshlarni adashtirmaslik uchun 0.36–0.40 oralig'i tavsiya etiladi.
+              </p>
             </label>
           </div>
 

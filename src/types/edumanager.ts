@@ -1,4 +1,4 @@
-export type UserRole = "superadmin" | "admin" | "manager" | "teacher";
+export type UserRole = "superadmin" | "admin" | "manager" | "teacher" | "student";
 
 export interface AuthUser {
   _id: string;
@@ -7,6 +7,7 @@ export interface AuthUser {
   phone?: string;
   role: UserRole;
   realRole: UserRole;
+  studentId?: string;
 }
 
 export interface AuthCenterSummary {
@@ -70,6 +71,8 @@ export interface Student {
   status: "active" | "frozen" | "left";
   note?: string;
   hasFace: boolean;
+  login?: string;
+  hasAccount?: boolean;
   owed?: number;
   paidThisMonth?: number;
   groupDebts?: StudentGroupDebt[];
@@ -327,3 +330,72 @@ export interface RatingOverview {
   };
 }
 
+export interface StudentPortalData {
+  student: {
+    _id: string;
+    fullName: string;
+    phone?: string;
+    parentPhone?: string;
+    birthDate?: string;
+    status: "active" | "frozen" | "left";
+    hasFace: boolean;
+    login?: string;
+  };
+  center: {
+    _id: string;
+    name: string;
+    phone?: string;
+    city?: string;
+  };
+  groups: Array<{
+    _id: string;
+    name: string;
+    course?: string;
+    teacherName?: string;
+    days: string[];
+    time?: string;
+    room?: string;
+    monthlyPrice: number;
+    paidThisMonth: number;
+    owedThisMonth: number;
+  }>;
+  attendance: {
+    summary: {
+      total: number;
+      present: number;
+      late: number;
+      absent: number;
+      excused: number;
+      percent: number;
+    };
+    items: Array<{
+      _id: string;
+      date: string;
+      groupName: string;
+      status: AttendanceStatus;
+      method: "face" | "manual";
+    }>;
+  };
+  grades: {
+    avgScore: number;
+    rating: number;
+    rank: number | null;
+    totalInCenter: number;
+    tier: "A'lochi" | "Faol" | "O'rta" | "E'tibor kerak";
+    items: StudentScoreItem[];
+  };
+  payments: {
+    month: string;
+    totalPaid: number;
+    totalOwed: number;
+    items: Array<{
+      _id: string;
+      amount: number;
+      method: Payment["method"];
+      month: string;
+      groupName?: string;
+      note?: string;
+      createdAt: string;
+    }>;
+  };
+}

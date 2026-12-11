@@ -30,6 +30,7 @@ const ROLE_LABELS: Record<string, string> = {
   admin: "Admin",
   manager: "Menejer",
   teacher: "O'qituvchi",
+  student: "O'quvchi",
 };
 
 const INPUT_CLASS =
@@ -783,7 +784,7 @@ export function Users() {
 
       <Resource<PlatformUser>
         title="Foydalanuvchilar"
-        subtitle="Barcha markazlardagi admin, menejer va o'qituvchilar"
+        subtitle="Barcha markazlardagi admin, menejer, o'qituvchi va o'quvchilar"
         endpoint="/super/users"
         canWrite={false}
         reloadKey={reloadKey}
@@ -794,6 +795,7 @@ export function Users() {
             { value: "admin", label: "Admin" },
             { value: "manager", label: "Menejer" },
             { value: "teacher", label: "O'qituvchi" },
+            { value: "student", label: "O'quvchi" },
           ],
         }}
         columns={[

@@ -1,14 +1,17 @@
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import { Camera, CameraOff, Check, Save, Upload } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
+import { AlertTriangle, Camera, CameraOff, Check, CheckCircle2, RefreshCw, Save, Upload } from "lucide-react";
 import { api } from "../lib/api";
 import {
   detOptions,
   detectAllFromFile,
   ear,
+  euclideanDistance,
   faceapi,
+  l2Normalize,
   loadModels,
   startCamera,
   stopCamera,
+  type FacingMode,
 } from "../lib/face";
 import type { AttendanceFacesResponse, AttendanceStatus, Group } from "../types/edumanager";
 
@@ -26,6 +29,24 @@ const TEXT_COLOR: Record<AttendanceStatus, string> = {
   excused: "text-slate-600",
 };
 
+interface EnrolledDescriptor {
+  id: string;
+  fullName: string;
+  descriptor: number[];
+}
+
+interface RecognitionBanner {
+  type: "success" | "rejected";
+  name?: string;
+  confidence?: number;
+  message: string;
+  time: string;
+}
+
+const MIN_FACE_BOX_PX = 75;
+const AMBIGUITY_MARGIN = 0.05;
+const CONSENSUS_FRAMES = 3;
+
 export default function Attendance() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [gid, setGid] = useState("");
@@ -34,7 +55,8 @@ export default function Attendance() {
   const [status, setStatus] = useState<Record<string, AttendanceStatus>>({});
   const [method, setMethod] = useState<Record<string, "face" | "manual">>({});
   const [pending, setPending] = useState<Record<string, boolean>>({});
-  const [recognizedName, setRecognizedName] = useState("");
+  const [facing, setFacing] = useState<FacingMode>("user");
+  const [banner, setBanner] = useState<RecognitionBanner | null>(null);
   const [liveHint, setLiveHint] = useState("");
   const [running, setRunning] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -45,12 +67,13 @@ export default function Attendance() {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runningRef = useRef(false);
   const stream = useRef<MediaStream | null>(null);
-  const matcher = useRef<faceapi.FaceMatcher | null>(null);
+  const enrolledRef = useRef<EnrolledDescriptor[]>([]);
+  const streakRef = useRef<{ id: string; count: number }>({ id: "", count: 0 });
   const blink = useRef<Record<string, { closed: boolean; ok: boolean }>>({});
   const busy = useRef(false);
   const infoRef = useRef<AttendanceFacesResponse | null>(null);
 
-  function stop() {
+  const stop = useCallback(() => {
     runningRef.current = false;
     if (timer.current) {
       clearTimeout(timer.current);
@@ -58,9 +81,10 @@ export default function Attendance() {
     }
     stopCamera(stream.current);
     stream.current = null;
+    streakRef.current = { id: "", count: 0 };
     setRunning(false);
     setLiveHint("");
-  }
+  }, []);
 
   useEffect(() => {
     api<{ items: Group[] }>("/groups?status=active")
@@ -70,7 +94,7 @@ export default function Attendance() {
       })
       .catch((e) => setMsg({ t: e instanceof Error ? e.message : "Xatolik", err: true }));
     return stop;
-  }, []);
+  }, [stop]);
 
   useEffect(() => {
     stop();
@@ -78,8 +102,9 @@ export default function Attendance() {
     setStatus({});
     setMethod({});
     setPending({});
-    setRecognizedName("");
+    setBanner(null);
     blink.current = {};
+    streakRef.current = { id: "", count: 0 };
     if (!gid) return;
 
     Promise.all([
@@ -95,10 +120,58 @@ export default function Attendance() {
         setMethod(Object.fromEntries(a.items.map((x) => [x.studentId, x.method])));
       })
       .catch((e) => setMsg({ t: e instanceof Error ? e.message : "Xatolik", err: true }));
-  }, [gid, date]);
+  }, [gid, date, stop]);
+
+  function buildEnrolled(f: AttendanceFacesResponse): EnrolledDescriptor[] {
+    return f.students
+      .filter((s): s is typeof s & { descriptor: number[] } => Array.isArray(s.descriptor))
+      .map((s) => ({
+        id: s._id,
+        fullName: s.fullName,
+        descriptor: l2Normalize(s.descriptor),
+      }));
+  }
+
+  function matchDescriptor(
+    rawDescriptor: Float32Array,
+    enrolled: EnrolledDescriptor[],
+    configuredThreshold: number
+  ):
+    | { matched: true; student: EnrolledDescriptor; distance: number; confidence: number }
+    | { matched: false; reason: "threshold" | "ambiguous"; bestDistance: number } {
+    const query = l2Normalize(Array.from(rawDescriptor));
+    // Qat'iy chegara — yaqin qarindoshlar (aka-uka) bir-biriga o'xshasa ham xato o'tmasligi uchun
+    const effectiveThreshold = Math.min(configuredThreshold || 0.38, 0.42);
+
+    let best: EnrolledDescriptor | null = null;
+    let bestDist = Infinity;
+    let secondDist = Infinity;
+
+    for (const candidate of enrolled) {
+      const d = euclideanDistance(query, candidate.descriptor);
+      if (d < bestDist) {
+        secondDist = bestDist;
+        bestDist = d;
+        best = candidate;
+      } else if (d < secondDist) {
+        secondDist = d;
+      }
+    }
+
+    if (!best || bestDist > effectiveThreshold) {
+      return { matched: false, reason: "threshold", bestDistance: bestDist };
+    }
+
+    if (enrolled.length > 1 && secondDist - bestDist < AMBIGUITY_MARGIN) {
+      return { matched: false, reason: "ambiguous", bestDistance: bestDist };
+    }
+
+    const confidence = Math.max(55, Math.min(99, Math.round((1 - bestDist / 0.65) * 100)));
+    return { matched: true, student: best, distance: bestDist, confidence };
+  }
 
   async function tick() {
-    if (busy.current || !video.current || !matcher.current || !infoRef.current) return;
+    if (busy.current || !video.current || !infoRef.current || enrolledRef.current.length === 0) return;
     if (video.current.readyState < 2 || video.current.videoWidth === 0) return;
     busy.current = true;
     try {
@@ -107,35 +180,76 @@ export default function Attendance() {
         .withFaceLandmarks()
         .withFaceDescriptors();
 
-      const activeMatcher = matcher.current;
+      if (!dets.length) {
+        streakRef.current = { id: "", count: 0 };
+        return;
+      }
+
+      const enrolled = enrolledRef.current;
+      const threshold = infoRef.current.settings.threshold ?? 0.38;
+      const needBlink = infoRef.current.settings.requireBlink;
+
       for (const d of dets) {
-        const best: faceapi.FaceMatch = activeMatcher.findBestMatch(d.descriptor);
-        if (best.label === "unknown") continue;
-        const id: string = best.label;
-        const studentName = infoRef.current.students.find((s) => s._id === id)?.fullName || "";
-        const need = infoRef.current.settings.requireBlink;
-        const st = (blink.current[id] ||= { closed: false, ok: !need });
+        const box = d.detection.box;
+        if (box.width < MIN_FACE_BOX_PX || box.height < MIN_FACE_BOX_PX) {
+          setLiveHint("Kameraga biroz yaqinroq keling");
+          continue;
+        }
+
+        const res = matchDescriptor(d.descriptor, enrolled, threshold);
+        if (res.matched === false) {
+          streakRef.current = { id: "", count: 0 };
+          setLiveHint("Yuz tanilmadi — ro'yxatdagi o'quvchiga mos kelmadi");
+          setBanner({
+            type: "rejected",
+            message:
+              res.reason === "ambiguous"
+                ? "Ikki yuz o'xshash — kameraga to'g'ri va yaqinroq qarang"
+                : "Yuz tanilmadi — ro'yxatdagi o'quvchiga mos kelmadi",
+            time: new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+          });
+          continue;
+        }
+
+        const { student, confidence } = res;
+        // Ketma-ket 3 ta kadrda bir xil o'quvchi tasdiqlanishi shart
+        if (streakRef.current.id === student.id) {
+          streakRef.current.count += 1;
+        } else {
+          streakRef.current = { id: student.id, count: 1 };
+        }
+
+        if (streakRef.current.count < CONSENSUS_FRAMES) {
+          setLiveHint(`Tekshirilmoqda: ${student.fullName} (${streakRef.current.count}/${CONSENSUS_FRAMES})…`);
+          continue;
+        }
+
+        const st = (blink.current[student.id] ||= { closed: false, ok: !needBlink });
         const e = (ear(d.landmarks.getLeftEye()) + ear(d.landmarks.getRightEye())) / 2;
         if (e < 0.25) st.closed = true;
         else if (st.closed && e > 0.265) st.ok = true;
 
         if (st.ok) {
-          setStatus((s) => (s[id] === "present" || s[id] === "late" ? s : { ...s, [id]: "present" }));
-          setMethod((m) => ({ ...m, [id]: "face" }));
-          if (studentName) {
-            setRecognizedName(studentName);
-            setLiveHint(`Tasdiqlandi: ${studentName}`);
-          }
+          setStatus((s) =>
+            s[student.id] === "present" || s[student.id] === "late" ? s : { ...s, [student.id]: "present" }
+          );
+          setMethod((m) => ({ ...m, [student.id]: "face" }));
+          setLiveHint(`KELDI: ${student.fullName} (${confidence}%)`);
+          setBanner({
+            type: "success",
+            name: student.fullName,
+            confidence,
+            message: "KELDI — Face ID tasdiqlandi",
+            time: new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+          });
           setPending((p) => {
-            if (!p[id]) return p;
-            const { [id]: _, ...rest } = p;
+            if (!p[student.id]) return p;
+            const { [student.id]: _, ...rest } = p;
             return rest;
           });
         } else {
-          setPending((p) => (p[id] ? p : { ...p, [id]: true }));
-          if (studentName) {
-            setLiveHint(`Aniqlandi: ${studentName} — ko'zingizni qisib oching`);
-          }
+          setPending((p) => (p[student.id] ? p : { ...p, [student.id]: true }));
+          setLiveHint(`Aniqlandi: ${student.fullName} — ko'zingizni qisib oching`);
         }
       }
     } catch {
@@ -150,24 +264,14 @@ export default function Attendance() {
     timer.current = setTimeout(async () => {
       await tick();
       scheduleLoop();
-    }, 80);
+    }, 90);
   }
 
-  function buildMatcher(f: AttendanceFacesResponse) {
-    const labeled = f.students
-      .filter((s): s is typeof s & { descriptor: number[] } => Array.isArray(s.descriptor))
-      .map(
-        (s) => new faceapi.LabeledFaceDescriptors(s._id, [Float32Array.from(s.descriptor)])
-      );
-    if (!labeled.length) return null;
-    return new faceapi.FaceMatcher(labeled, f.settings.threshold);
-  }
-
-  async function start() {
+  async function startWithMode(mode: FacingMode) {
     const f = infoRef.current;
     if (!f || !video.current) return;
-    const built = buildMatcher(f);
-    if (!built) {
+    const enrolled = buildEnrolled(f);
+    if (!enrolled.length) {
       setMsg({
         t: "Bu guruhda yuzi ro'yxatga olingan o'quvchi yo'q. Avval «O'quvchilar» bo'limida yuzni qo'shing.",
         err: true,
@@ -175,31 +279,48 @@ export default function Attendance() {
       return;
     }
 
+    stopCamera(stream.current);
+    stream.current = null;
+    runningRef.current = false;
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    streakRef.current = { id: "", count: 0 };
+
     setMsg({ t: "Face ID modellari yuklanmoqda…", err: false });
     setRunning(true);
     try {
       await loadModels();
-      matcher.current = built;
-      stream.current = await startCamera(video.current);
+      enrolledRef.current = enrolled;
+      stream.current = await startCamera(video.current, mode);
       runningRef.current = true;
       setMsg({ t: "", err: false });
       scheduleLoop();
     } catch {
       stop();
       setMsg({
-        t: "Kamerani ochib bo'lmadi. Ruxsat bering yoki «Rasm orqali belgilash» tugmasidan foydalaning.",
+        t: "Kamerani ochib bo'lmadi. Ruxsat bering yoki boshqa kameraga o'ting.",
         err: true,
       });
     }
   }
+
+  const toggleFacing = () => {
+    const next: FacingMode = facing === "user" ? "environment" : "user";
+    setFacing(next);
+    if (running) {
+      void startWithMode(next);
+    }
+  };
 
   async function matchPhoto(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
     const f = infoRef.current;
     if (!file || !f) return;
-    const built = buildMatcher(f);
-    if (!built) {
+    const enrolled = buildEnrolled(f);
+    if (!enrolled.length) {
       setMsg({
         t: "Bu guruhda yuzi ro'yxatga olingan o'quvchi yo'q. Avval «O'quvchilar» bo'limida yuzni qo'shing.",
         err: true,
@@ -213,20 +334,35 @@ export default function Attendance() {
         setMsg({ t: "Rasmda yuz aniqlanmadi.", err: true });
         return;
       }
+      const threshold = f.settings.threshold ?? 0.38;
       const matchedNames: string[] = [];
+      let bestConfidence = 0;
+
       for (const d of dets) {
-        const best: faceapi.FaceMatch = built.findBestMatch(d.descriptor);
-        if (best.label === "unknown") continue;
-        const id = best.label;
-        const stName = f.students.find((s) => s._id === id)?.fullName;
-        setStatus((s) => ({ ...s, [id]: "present" }));
-        setMethod((m) => ({ ...m, [id]: "face" }));
-        if (stName) matchedNames.push(stName);
+        const res = matchDescriptor(d.descriptor, enrolled, threshold);
+        if (!res.matched) continue;
+        const { student, confidence } = res;
+        bestConfidence = Math.max(bestConfidence, confidence);
+        setStatus((s) => ({ ...s, [student.id]: "present" }));
+        setMethod((m) => ({ ...m, [student.id]: "face" }));
+        matchedNames.push(student.fullName);
       }
+
       if (matchedNames.length) {
-        setRecognizedName(matchedNames.join(", "));
+        setBanner({
+          type: "success",
+          name: matchedNames.join(", "),
+          confidence: bestConfidence,
+          message: "KELDI — rasm orqali tasdiqlandi",
+          time: new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+        });
         setMsg({ t: `Face ID orqali aniqlandi: ${matchedNames.join(", ")}`, err: false });
       } else {
+        setBanner({
+          type: "rejected",
+          message: "Rasmdagi yuz guruh o'quvchilariga mos kelmadi",
+          time: new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+        });
         setMsg({ t: "Rasmdagi yuz guruh o'quvchilariga mos kelmadi.", err: true });
       }
     } catch {
@@ -326,14 +462,15 @@ export default function Attendance() {
       {info && (
         <div className="space-y-6">
           {info.faceEnabled ? (
-            <div className="rounded-2xl border border-slate-200 bg-white p-6">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold text-[#0a1330]">Face ID kamera</h2>
                   <p className="text-xs text-slate-500">
                     {info.settings.requireBlink
                       ? "Jonli tekshiruv yoqilgan · aniqlanganda ko'zingizni qisib oching"
-                      : "Kameraga qaralganda avtomatik belgilanadi"}
+                      : "Kameraga qaralganda avtomatik belgilanadi"}{" "}
+                    · Kamera: {facing === "user" ? "Old" : "Orqa"}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -346,8 +483,16 @@ export default function Attendance() {
                   />
                   <button
                     type="button"
+                    onClick={toggleFacing}
+                    className="inline-flex items-center gap-2 rounded-full border border-slate-300 bg-white px-4 py-2 text-xs sm:text-sm font-semibold text-[#0a1330] transition-colors hover:bg-slate-100 whitespace-nowrap"
+                  >
+                    <RefreshCw className="h-4 w-4" />
+                    {facing === "user" ? "Orqa kamera" : "Old kamera"}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => fileRef.current?.click()}
-                    className="inline-flex items-center gap-2 rounded-full border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-[#0a1330] transition-colors hover:bg-slate-100 whitespace-nowrap"
+                    className="inline-flex items-center gap-2 rounded-full border border-slate-300 bg-white px-4 py-2 text-xs sm:text-sm font-semibold text-[#0a1330] transition-colors hover:bg-slate-100 whitespace-nowrap"
                   >
                     <Upload className="h-4 w-4" />
                     Rasm orqali belgilash
@@ -355,8 +500,8 @@ export default function Attendance() {
                   {!running ? (
                     <button
                       type="button"
-                      onClick={start}
-                      className="inline-flex items-center gap-2 rounded-full bg-[#0a1330] px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-[#142352] whitespace-nowrap"
+                      onClick={() => void startWithMode(facing)}
+                      className="inline-flex items-center gap-2 rounded-full bg-[#0a1330] px-5 py-2 text-xs sm:text-sm font-semibold text-white transition-colors hover:bg-[#142352] whitespace-nowrap"
                     >
                       <Camera className="h-4 w-4" />
                       Kamerani yoqish
@@ -365,7 +510,7 @@ export default function Attendance() {
                     <button
                       type="button"
                       onClick={stop}
-                      className="inline-flex items-center gap-2 rounded-full border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-[#0a1330] transition-colors hover:bg-slate-100 whitespace-nowrap"
+                      className="inline-flex items-center gap-2 rounded-full border border-rose-300 bg-rose-50 px-5 py-2 text-xs sm:text-sm font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap"
                     >
                       <CameraOff className="h-4 w-4" />
                       Kamerani o'chirish
@@ -374,14 +519,56 @@ export default function Attendance() {
                 </div>
               </div>
 
-              {recognizedName && (
-                <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800">
-                  Face ID orqali aniqlandi: {recognizedName}
+              {banner && (
+                <div
+                  className={`mt-4 flex flex-wrap items-center justify-between gap-4 rounded-2xl border-2 px-5 py-4 shadow-sm ${
+                    banner.type === "success"
+                      ? "border-emerald-500 bg-emerald-50 text-emerald-950"
+                      : "border-rose-300 bg-rose-50 text-rose-950"
+                  }`}
+                >
+                  <div className="flex items-center gap-4 min-w-0">
+                    <div
+                      className={`grid h-14 w-14 shrink-0 place-items-center rounded-2xl ${
+                        banner.type === "success"
+                          ? "bg-emerald-600 text-white"
+                          : "bg-rose-600 text-white"
+                      }`}
+                    >
+                      {banner.type === "success" ? (
+                        <CheckCircle2 className="h-8 w-8" />
+                      ) : (
+                        <AlertTriangle className="h-7 w-7" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold uppercase tracking-wider opacity-75">
+                        {banner.message}
+                      </div>
+                      <div className="mt-0.5 truncate text-xl sm:text-2xl font-bold tracking-tight">
+                        {banner.name || "Yuz mos kelmadi"}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-4 shrink-0 font-mono">
+                    {banner.confidence !== undefined && (
+                      <div className="text-right">
+                        <div className="text-[11px] uppercase text-emerald-800/75">O'xshashlik</div>
+                        <div className="text-xl font-bold text-emerald-700 tabular-nums">
+                          {banner.confidence}%
+                        </div>
+                      </div>
+                    )}
+                    <div className="text-right">
+                      <div className="text-[11px] uppercase opacity-65">Vaqt</div>
+                      <div className="text-sm font-semibold tabular-nums">{banner.time}</div>
+                    </div>
+                  </div>
                 </div>
               )}
 
               <div
-                className={`relative mt-4 aspect-[4/3] w-full max-w-lg overflow-hidden rounded-xl bg-[#0a1330] border border-slate-200 ${
+                className={`relative mt-4 aspect-[4/3] w-full max-w-3xl overflow-hidden rounded-2xl bg-[#0a1330] border border-slate-200 shadow-lg ${
                   running ? "block" : "hidden"
                 }`}
               >
@@ -389,10 +576,10 @@ export default function Attendance() {
                   ref={video}
                   muted
                   playsInline
-                  className="h-full w-full -scale-x-100 object-cover"
+                  className={`h-full w-full object-cover ${facing === "user" ? "-scale-x-100" : ""}`}
                 />
                 <div className="pointer-events-none absolute left-1/2 top-1/2 h-[70%] w-[42%] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-dashed border-white/80" />
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0a1330]/90 via-[#0a1330]/50 to-transparent px-4 py-3 text-center text-xs font-medium text-white">
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0a1330]/95 via-[#0a1330]/65 to-transparent px-5 py-4 text-center text-sm sm:text-base font-semibold text-white">
                   {liveHint ||
                     (info.settings.requireBlink
                       ? "Kameraga qarab, ko'zingizni qisib oching"
@@ -422,8 +609,7 @@ export default function Attendance() {
               <div className="divide-y divide-slate-100">
                 {info.students.map((s) => {
                   const st = status[s._id];
-                  const isPendingBlink =
-                    pending[s._id] && st !== "present" && st !== "late";
+                  const isPendingBlink = pending[s._id] && st !== "present" && st !== "late";
                   return (
                     <div
                       key={s._id}

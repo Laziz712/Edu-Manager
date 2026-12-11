@@ -49,8 +49,9 @@ interface StoreData {
     login: string;
     phone?: string;
     password: string;
-    role: "superadmin" | "admin" | "manager" | "teacher";
+    role: "superadmin" | "admin" | "manager" | "teacher" | "student";
     centerId?: string;
+    studentId?: string;
     active: boolean;
     refreshToken?: string;
     lastLoginAt?: string;
@@ -177,6 +178,12 @@ const uid = () =>
 const todayStr = () => new Date().toLocaleDateString("en-CA");
 const monthStr = () => todayStr().slice(0, 7);
 const weekdayStr = () => ["Ya", "Du", "Se", "Ch", "Pa", "Ju", "Sh"][new Date().getDay()];
+const normalizeLogin = (v: unknown): string =>
+  String(v ?? "")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
+    .replace(/[\u2010-\u2015\u2212]/g, "-")
+    .toLowerCase()
+    .trim();
 
 function defaultSmsSettings() {
   return {
@@ -246,7 +253,7 @@ function createInitialStore(): StoreData {
         status: "active",
         subscriptionEndsAt: new Date(Date.now() + 26 * DAY).toISOString(),
         createdAt: new Date(Date.now() - 45 * DAY).toISOString(),
-        settings: { faceId: { enabled: true, threshold: 0.5, requireBlink: true }, sms: defaultSmsSettings() },
+        settings: { faceId: { enabled: true, threshold: 0.38, requireBlink: true }, sms: defaultSmsSettings() },
       },
       {
         _id: centerBuxoroId,
@@ -259,7 +266,7 @@ function createInitialStore(): StoreData {
         status: "trial",
         trialEndsAt: new Date(Date.now() + 5 * DAY).toISOString(),
         createdAt: new Date(Date.now() - 9 * DAY).toISOString(),
-        settings: { faceId: { enabled: false, threshold: 0.5, requireBlink: true }, sms: defaultSmsSettings() },
+        settings: { faceId: { enabled: false, threshold: 0.38, requireBlink: true }, sms: defaultSmsSettings() },
       },
       {
         _id: centerSamId,
@@ -272,7 +279,7 @@ function createInitialStore(): StoreData {
         status: "active",
         subscriptionEndsAt: new Date(Date.now() + 4 * DAY).toISOString(),
         createdAt: new Date(Date.now() - 62 * DAY).toISOString(),
-        settings: { faceId: { enabled: true, threshold: 0.5, requireBlink: true }, sms: defaultSmsSettings() },
+        settings: { faceId: { enabled: true, threshold: 0.38, requireBlink: true }, sms: defaultSmsSettings() },
       },
     ],
     users: [
@@ -282,6 +289,7 @@ function createInitialStore(): StoreData {
       { _id: madinaId, name: "Madina Karimova", login: "madina", phone: "+998 90 333 44 55", password: "demo12345", role: "teacher", centerId: centerDemoId, active: true, lastLoginAt: new Date(Date.now() - 7200000).toISOString(), createdAt: new Date(Date.now() - 40 * DAY).toISOString() },
       { _id: jasurId, name: "Jasur Toshmatov", login: "jasur", phone: "+998 90 444 55 66", password: "demo12345", role: "teacher", centerId: centerDemoId, active: true, lastLoginAt: new Date(Date.now() - 172800000).toISOString(), createdAt: new Date(Date.now() - 35 * DAY).toISOString() },
       { _id: sarvarId, name: "Sarvar Tursunov", login: "ziyo_admin", phone: "+998 91 404 55 66", password: "demo12345", role: "admin", centerId: centerBuxoroId, active: true, lastLoginAt: new Date(Date.now() - 172800000).toISOString(), createdAt: new Date(Date.now() - 9 * DAY).toISOString() },
+      { _id: "user_student_aziz", name: "Aziz Rahimov", login: "aziz", phone: "+998 90 501 11 22", password: "demo12345", role: "student", centerId: centerDemoId, studentId: sIds[0], active: true, createdAt: new Date(Date.now() - 25 * DAY).toISOString() },
     ],
     students: [
       { _id: sIds[0], centerId: centerDemoId, fullName: "Aziz Rahimov", phone: "+998 90 501 11 22", parentPhone: "+998 90 501 00 01", status: "active", faceConsent: false, hasFace: false, createdAt: new Date(Date.now() - 25 * DAY).toISOString() },
@@ -380,9 +388,29 @@ function loadStore(): StoreData {
       if (!Array.isArray(parsed.studentScores)) parsed.studentScores = [];
       if (Array.isArray(parsed.centers)) {
         for (const c of parsed.centers) {
-          c.settings ||= { faceId: { enabled: true, threshold: 0.5, requireBlink: true } };
+          c.settings ||= { faceId: { enabled: true, threshold: 0.38, requireBlink: true } };
           if (!c.settings.sms) c.settings.sms = defaultSmsSettings();
         }
+      }
+      if (
+        Array.isArray(parsed.users) &&
+        !parsed.users.some((u) => u.role === "student") &&
+        Array.isArray(parsed.students) &&
+        parsed.students.some((s) => s._id === "st_1") &&
+        !parsed.users.some((u) => normalizeLogin(u.login) === "aziz")
+      ) {
+        parsed.users.push({
+          _id: "user_student_aziz",
+          name: "Aziz Rahimov",
+          login: "aziz",
+          phone: "+998 90 501 11 22",
+          password: "demo12345",
+          role: "student",
+          centerId: "center_demo",
+          studentId: "st_1",
+          active: true,
+          createdAt: new Date().toISOString(),
+        });
       }
       return parsed;
     }
@@ -546,9 +574,9 @@ export async function handleLocalApi<T>(
 
   // Auth routes
   if (method === "POST" && pathname === "/auth/login") {
-    const login = String(body.login || "").toLowerCase().trim();
+    const login = normalizeLogin(body.login);
     const password = String(body.password || "");
-    const u = store.users.find((x) => x.login === login);
+    const u = store.users.find((x) => normalizeLogin(x.login) === login);
     if (!u || !u.active || u.password !== password) {
       throw new ApiError("Login yoki parol noto'g'ri", 401);
     }
@@ -601,6 +629,7 @@ export async function handleLocalApi<T>(
         phone: ctx.user.phone,
         role: ctx.role,
         realRole: ctx.user.role,
+        studentId: ctx.user.studentId,
       },
       impersonating: ctx.impersonating,
       center: ctx.center ? { _id: ctx.center._id, name: ctx.center.name, status: ctx.center.status } : null,
@@ -610,8 +639,9 @@ export async function handleLocalApi<T>(
   if (method === "POST" && pathname === "/auth/password") {
     const newPassword = String(body.newPassword || "");
     const oldPassword = String(body.oldPassword || "");
-    if (newPassword.length < 8) {
-      throw new ApiError("Yangi parol kamida 8 belgi bo'lsin", 400);
+    const minLen = ctx.user.role === "student" ? 6 : 8;
+    if (newPassword.length < minLen) {
+      throw new ApiError(`Yangi parol kamida ${minLen} belgi bo'lsin`, 400);
     }
     if (ctx.user.password !== oldPassword) {
       throw new ApiError("Eski parol noto'g'ri", 400);
@@ -732,8 +762,8 @@ export async function handleLocalApi<T>(
       if (String(body.adminPassword).length < 8) {
         throw new ApiError("Parol kamida 8 belgi bo'lsin", 400);
       }
-      const login = String(body.adminLogin).toLowerCase().trim();
-      if (store.users.some((u) => u.login === login)) {
+      const login = normalizeLogin(body.adminLogin);
+      if (!login || store.users.some((u) => normalizeLogin(u.login) === login)) {
         throw new ApiError("Bunday login allaqachon mavjud", 409);
       }
       const days = Number(store.globalSettings.trialDays) || 14;
@@ -748,7 +778,7 @@ export async function handleLocalApi<T>(
         status: "trial" as const,
         trialEndsAt: new Date(Date.now() + days * DAY).toISOString(),
         createdAt: new Date().toISOString(),
-        settings: { faceId: { enabled: true, threshold: 0.5, requireBlink: true }, sms: defaultSmsSettings() },
+        settings: { faceId: { enabled: true, threshold: 0.38, requireBlink: true }, sms: defaultSmsSettings() },
       };
       store.centers.unshift(newCenter);
       store.users.push({
@@ -950,7 +980,8 @@ export async function handleLocalApi<T>(
       if (!u) throw new ApiError("Topilmadi", 404);
       if (body.active !== undefined) u.active = !!body.active;
       if (body.password) {
-        if (String(body.password).length < 8) throw new ApiError("Parol kamida 8 belgi bo'lsin", 400);
+        const minLen = u.role === "student" ? 6 : 8;
+        if (String(body.password).length < minLen) throw new ApiError(`Parol kamida ${minLen} belgi bo'lsin`, 400);
         u.password = String(body.password);
         u.refreshToken = undefined;
       }
@@ -1000,6 +1031,156 @@ export async function handleLocalApi<T>(
   // Tenant routes
   const cid = ctx.centerId;
   if (!cid || !ctx.center) throw new ApiError("Markaz tanlanmagan", 400);
+
+  // Student Personal Portal
+  if (method === "GET" && pathname === "/student/me") {
+    if (ctx.role !== "student") throw new ApiError("Faqat o'quvchilar uchun", 403);
+    const st = store.students.find((s) => s._id === ctx.user.studentId && s.centerId === cid);
+    if (!st) throw new ApiError("O'quvchi profili topilmadi", 404);
+    const curM = monthStr();
+    const myGroups = store.groups.filter((g) => g.centerId === cid && g.status === "active" && g.students.includes(st._id));
+    const groupsOut = myGroups.map((g) => {
+      const teacher = store.users.find((u) => u._id === g.teacherId);
+      const paidThisMonth = store.payments
+        .filter((p) => p.centerId === cid && p.studentId === st._id && p.groupId === g._id && p.month === curM)
+        .reduce((sum, p) => sum + p.amount, 0);
+      const owedThisMonth = st.status === "active" ? Math.max(0, (g.monthlyPrice || 0) - paidThisMonth) : 0;
+      return {
+        _id: g._id,
+        name: g.name,
+        course: g.course,
+        teacherName: teacher?.name,
+        days: g.days,
+        time: g.time,
+        room: g.room,
+        monthlyPrice: g.monthlyPrice || 0,
+        paidThisMonth,
+        owedThisMonth,
+      };
+    });
+
+    const stAtt = store.attendances
+      .filter((a) => a.centerId === cid && a.studentId === st._id)
+      .sort((a, b) => b.date.localeCompare(a.date));
+    const present = stAtt.filter((a) => a.status === "present").length;
+    const late = stAtt.filter((a) => a.status === "late").length;
+    const absent = stAtt.filter((a) => a.status === "absent").length;
+    const excused = stAtt.filter((a) => a.status === "excused").length;
+    const totalAtt = stAtt.length;
+    const attPercent = totalAtt > 0 ? Math.round(((present + late * 0.7 + excused * 0.5) / totalAtt) * 100) : 0;
+
+    const myScores = store.studentScores
+      .filter((sc) => sc.centerId === cid && sc.studentId === st._id)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((sc) => ({
+        ...sc,
+        groupName: store.groups.find((g) => g._id === sc.groupId)?.name,
+      }));
+
+    const avgScore = myScores.length
+      ? Math.round(
+          myScores.reduce((sum, sc) => sum + (sc.maxScore > 0 ? (sc.score / sc.maxScore) * 100 : sc.score), 0) /
+            myScores.length
+        )
+      : 0;
+
+    const centerActive = store.students.filter((s) => s.centerId === cid && s.status === "active");
+    const ratings = centerActive.map((cs) => {
+      const ca = store.attendances.filter((a) => a.centerId === cid && a.studentId === cs._id);
+      const cPct = ca.length
+        ? Math.round(
+            ((ca.filter((a) => a.status === "present").length +
+              ca.filter((a) => a.status === "late").length * 0.7 +
+              ca.filter((a) => a.status === "excused").length * 0.5) /
+              ca.length) *
+              100
+          )
+        : 0;
+      const cSc = store.studentScores.filter((sc) => sc.centerId === cid && sc.studentId === cs._id);
+      const cAvg = cSc.length
+        ? Math.round(
+            cSc.reduce((sum, sc) => sum + (sc.maxScore > 0 ? (sc.score / sc.maxScore) * 100 : sc.score), 0) /
+              cSc.length
+          )
+        : 0;
+      let r = 0;
+      if (cSc.length > 0 && ca.length > 0) r = Math.round(cAvg * 0.6 + cPct * 0.4);
+      else if (cSc.length > 0) r = cAvg;
+      else if (ca.length > 0) r = cPct;
+      return { studentId: cs._id, rating: r, avgScore: cAvg, attPct: cPct };
+    });
+    ratings.sort((a, b) => b.rating - a.rating || b.avgScore - a.avgScore || b.attPct - a.attPct);
+    const rankIdx = ratings.findIndex((x) => x.studentId === st._id);
+    const myRating = rankIdx >= 0 ? ratings[rankIdx].rating : 0;
+    const tier: "A'lochi" | "Faol" | "O'rta" | "E'tibor kerak" =
+      myRating >= 85 ? "A'lochi" : myRating >= 70 ? "Faol" : myRating >= 50 ? "O'rta" : "E'tibor kerak";
+
+    const myPayments = store.payments
+      .filter((p) => p.centerId === cid && p.studentId === st._id)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((p) => ({
+        _id: p._id,
+        amount: p.amount,
+        method: p.method,
+        month: p.month,
+        groupName: store.groups.find((g) => g._id === p.groupId)?.name,
+        note: p.note,
+        createdAt: p.createdAt,
+      }));
+
+    const totalPaid = myPayments
+      .filter((p) => p.month === curM)
+      .reduce((sum, p) => sum + p.amount, 0);
+    const totalOwed = groupsOut.reduce((sum, g) => sum + g.owedThisMonth, 0);
+
+    return {
+      student: {
+        _id: st._id,
+        fullName: st.fullName,
+        phone: st.phone,
+        parentPhone: st.parentPhone,
+        birthDate: st.birthDate,
+        status: st.status,
+        hasFace: st.hasFace,
+        login: ctx.user.login,
+      },
+      center: {
+        _id: ctx.center._id,
+        name: ctx.center.name,
+        phone: ctx.center.phone,
+        city: ctx.center.city,
+      },
+      groups: groupsOut,
+      attendance: {
+        summary: { total: totalAtt, present, late, absent, excused, percent: attPercent },
+        items: stAtt.map((a) => ({
+          _id: a._id,
+          date: a.date,
+          groupName: store.groups.find((g) => g._id === a.groupId)?.name || "Guruh",
+          status: a.status,
+          method: a.method,
+        })),
+      },
+      grades: {
+        avgScore,
+        rating: myRating,
+        rank: rankIdx >= 0 ? rankIdx + 1 : null,
+        totalInCenter: centerActive.length,
+        tier,
+        items: myScores,
+      },
+      payments: {
+        month: curM,
+        totalPaid,
+        totalOwed,
+        items: myPayments,
+      },
+    } as unknown as T;
+  }
+
+  if (ctx.role === "student") {
+    throw new ApiError("Bu bo'lim faqat xodimlar uchun", 403);
+  }
 
   if (method === "GET" && pathname === "/dashboard") {
     const month = monthStr();
@@ -1080,8 +1261,11 @@ export async function handleLocalApi<T>(
           .filter((p) => p.centerId === cid && p.studentId === rest._id && p.month === month)
           .reduce((sum, p) => sum + p.amount, 0);
         const owed = groupDebts.reduce((sum, g) => sum + g.owed, 0);
+        const acct = store.users.find((u) => u.role === "student" && u.studentId === rest._id && u.centerId === cid);
         return {
           ...rest,
+          login: acct?.login,
+          hasAccount: !!acct,
           owed,
           paidThisMonth,
           groupDebts,
@@ -1093,6 +1277,16 @@ export async function handleLocalApi<T>(
   if (method === "POST" && pathname === "/students") {
     const fullName = String(body.fullName || "").trim();
     if (!fullName) throw new ApiError("F.I.Sh. kiritilishi shart", 400);
+    const reqLogin = normalizeLogin(body.login);
+    const reqPassword = body.password ? String(body.password) : "";
+    if (reqLogin) {
+      if (store.users.some((u) => normalizeLogin(u.login) === reqLogin)) {
+        throw new ApiError("Bu login allaqachon band", 409);
+      }
+      if (reqPassword.length < 6) {
+        throw new ApiError("O'quvchi kabineti paroli kamida 6 belgi bo'lsin", 400);
+      }
+    }
     const s = {
       _id: uid(),
       centerId: cid,
@@ -1107,9 +1301,23 @@ export async function handleLocalApi<T>(
       createdAt: new Date().toISOString(),
     };
     store.students.unshift(s);
+    if (reqLogin && reqPassword) {
+      store.users.push({
+        _id: uid(),
+        name: s.fullName,
+        login: reqLogin,
+        phone: s.phone,
+        role: "student",
+        centerId: cid,
+        studentId: s._id,
+        password: reqPassword,
+        active: s.status === "active",
+        createdAt: new Date().toISOString(),
+      });
+    }
     addAudit(store, ctx.user._id, cid, "create", "student", s._id);
     saveStore(store);
-    return s as unknown as T;
+    return { ...s, login: reqLogin || undefined, hasAccount: Boolean(reqLogin && reqPassword) } as unknown as T;
   }
 
   if (pathname.startsWith("/students/")) {
@@ -1120,17 +1328,56 @@ export async function handleLocalApi<T>(
     if (!s) throw new ApiError("O'quvchi topilmadi", 404);
 
     if (method === "PUT" && !sub) {
+      const reqLogin = body.login !== undefined ? normalizeLogin(body.login) : undefined;
+      const reqPassword = body.password ? String(body.password) : "";
+      let acct = store.users.find((u) => u.role === "student" && u.studentId === s._id && u.centerId === cid);
+      if (reqLogin !== undefined && reqLogin) {
+        if (store.users.some((u) => normalizeLogin(u.login) === reqLogin && u._id !== acct?._id)) {
+          throw new ApiError("Bu login allaqachon band", 409);
+        }
+        if (!acct && reqPassword.length < 6) {
+          throw new ApiError("Yangi kabinet ochish uchun parol kamida 6 belgi bo'lsin", 400);
+        }
+      }
+      if (reqPassword && reqPassword.length < 6) {
+        throw new ApiError("Parol kamida 6 belgi bo'lsin", 400);
+      }
       for (const k of ["fullName", "phone", "parentPhone", "birthDate", "status", "note"] as const) {
         if (body[k] !== undefined) (s as unknown as Record<string, unknown>)[k] = body[k];
       }
+      if (acct) {
+        acct.name = s.fullName;
+        acct.phone = s.phone;
+        acct.active = s.status === "active";
+        if (reqLogin) acct.login = reqLogin;
+        if (reqPassword) {
+          acct.password = reqPassword;
+          acct.refreshToken = undefined;
+        }
+      } else if (reqLogin && reqPassword) {
+        acct = {
+          _id: uid(),
+          name: s.fullName,
+          login: reqLogin,
+          phone: s.phone,
+          role: "student",
+          centerId: cid,
+          studentId: s._id,
+          password: reqPassword,
+          active: s.status === "active",
+          createdAt: new Date().toISOString(),
+        };
+        store.users.push(acct);
+      }
       addAudit(store, ctx.user._id, cid, "update", "student", s._id);
       saveStore(store);
-      return s as unknown as T;
+      return { ...s, login: acct?.login, hasAccount: !!acct } as unknown as T;
     }
 
     if (method === "DELETE" && !sub) {
       const idx = store.students.findIndex((x) => x._id === id && x.centerId === cid);
       if (idx !== -1) store.students.splice(idx, 1);
+      store.users = store.users.filter((u) => !(u.role === "student" && u.studentId === id));
       addAudit(store, ctx.user._id, cid, "delete", "student", id);
       saveStore(store);
       return { ok: true } as unknown as T;
@@ -1237,8 +1484,8 @@ export async function handleLocalApi<T>(
     const role = String(body.role || "");
     if (role !== "manager" && role !== "teacher") throw new ApiError("Rol noto'g'ri", 400);
     if (!body.password || String(body.password).length < 8) throw new ApiError("Parol kamida 8 belgi bo'lsin", 400);
-    const cleanLogin = String(body.login || "").toLowerCase().trim();
-    if (!cleanLogin || store.users.some((u) => u.login === cleanLogin)) throw new ApiError("Bu login band", 409);
+    const cleanLogin = normalizeLogin(body.login);
+    if (!cleanLogin || store.users.some((u) => normalizeLogin(u.login) === cleanLogin)) throw new ApiError("Bu login band", 409);
     const u = {
       _id: uid(),
       name: String(body.name || "").trim(),
@@ -1919,7 +2166,7 @@ export async function handleLocalApi<T>(
       if (f.requireBlink !== undefined) ctx.center.settings.faceId.requireBlink = !!f.requireBlink;
       if (f.threshold !== undefined) {
         const t = Number(f.threshold);
-        if (!(t >= 0.3 && t <= 0.8)) throw new ApiError("Aniqlik chegarasi 0.3 va 0.8 orasida bo'lsin", 400);
+        if (!(t >= 0.25 && t <= 0.65)) throw new ApiError("Aniqlik chegarasi 0.25 va 0.65 orasida bo'lsin", 400);
         ctx.center.settings.faceId.threshold = t;
       }
     }

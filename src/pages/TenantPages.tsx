@@ -127,6 +127,15 @@ export function Students() {
             },
           },
           {
+            label: "Kabinet logini",
+            render: (r) =>
+              r.login ? (
+                <span className="font-mono text-xs font-medium text-[#0a1330]">{r.login}</span>
+              ) : (
+                <span className="text-xs text-slate-400">Ochilmagan</span>
+              ),
+          },
+          {
             label: "Yuz (Face ID)",
             render: (r) => (
               <span className={`text-xs font-semibold ${r.hasFace ? "text-emerald-700" : "text-slate-400"}`}>
@@ -139,6 +148,14 @@ export function Students() {
           { key: "fullName", label: "F.I.Sh.", required: true },
           { key: "phone", label: "Telefon" },
           { key: "parentPhone", label: "Ota-ona telefoni" },
+          { key: "login", label: "O'quvchi kabinet logini (ixtiyoriy)", placeholder: "Masalan: aziz2026" },
+          {
+            key: "password",
+            label: "Kabinet paroli (kamida 6 belgi)",
+            type: "password",
+            minLength: 6,
+            placeholder: "Kamida 6 belgi",
+          },
           { key: "birthDate", label: "Tug'ilgan sana", type: "date" },
           {
             key: "status",

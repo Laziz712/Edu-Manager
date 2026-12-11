@@ -4,10 +4,16 @@ import * as faceapi from "@vladmandic/face-api";
 const LOCAL_MODELS = "/face-models";
 const CDN_MODELS = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model";
 
+export type FacingMode = "user" | "environment";
+
 let loadingPromise: Promise<unknown> | null = null;
+let ssdLoaded = false;
 
 async function loadFromUri(uri: string) {
   await Promise.all([
+    faceapi.nets.ssdMobilenetv1.loadFromUri(uri).then(() => {
+      ssdLoaded = true;
+    }),
     faceapi.nets.tinyFaceDetector.loadFromUri(uri),
     faceapi.nets.faceLandmark68Net.loadFromUri(uri),
     faceapi.nets.faceRecognitionNet.loadFromUri(uri),
@@ -33,19 +39,63 @@ const dist = (a: { x: number; y: number }, b: { x: number; y: number }) =>
 export const ear = (e: Array<{ x: number; y: number }>) =>
   (dist(e[1], e[5]) + dist(e[2], e[4])) / (2 * dist(e[0], e[3]));
 
+// SsdMobilenetv1 yuz chegarasi va yo'nalishini TinyFaceDetector'dan ancha aniqroq ajratadi
+// — bu yaqin qarindoshlar (aka-uka) orasidagi xato mosliklarni keskin kamaytiradi.
 export const detOptions = () =>
-  new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.38 });
+  ssdLoaded && faceapi.nets.ssdMobilenetv1.isLoaded
+    ? new faceapi.SsdMobilenetv1Options({ minConfidence: 0.65 })
+    : new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.55 });
+
+export function l2Normalize(vec: number[]): number[] {
+  let norm = 0;
+  for (let i = 0; i < vec.length; i += 1) norm += vec[i] * vec[i];
+  const mag = Math.sqrt(norm);
+  if (!mag || !Number.isFinite(mag)) return vec;
+  return vec.map((v) => v / mag);
+}
+
+export function euclideanDistance(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  const len = Math.min(a.length, b.length);
+  let sum = 0;
+  for (let i = 0; i < len; i += 1) {
+    const d = a[i] - b[i];
+    sum += d * d;
+  }
+  return Math.sqrt(sum);
+}
 
 export { faceapi };
 
-export async function startCamera(video: HTMLVideoElement): Promise<MediaStream> {
+export async function startCamera(
+  video: HTMLVideoElement,
+  facingMode: FacingMode = "user"
+): Promise<MediaStream> {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error("Brauzeringiz kamera API'sini qo'llab-quvvatlamaydi");
   }
-  const stream = await navigator.mediaDevices.getUserMedia({
-    video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } },
-    audio: false,
-  });
+
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { exact: facingMode },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+      },
+      audio: false,
+    });
+  } catch {
+    // Fallback if exact facingMode isn't supported (e.g. desktop webcam with no rear camera)
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: { ideal: facingMode },
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+      },
+      audio: false,
+    });
+  }
+
   video.srcObject = stream;
   await new Promise<void>((resolve) => {
     if (video.readyState >= 2 && video.videoWidth > 0) {
@@ -78,7 +128,10 @@ async function imageFileToCanvas(file: File): Promise<HTMLCanvasElement> {
       img.src = url;
     });
     const maxDim = 1024;
-    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
+    const scale = Math.min(
+      1,
+      maxDim / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height)
+    );
     const w = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
     const h = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
     const canvas = document.createElement("canvas");

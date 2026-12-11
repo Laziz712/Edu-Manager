@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { Check, GraduationCap, Phone, Send } from "lucide-react";
-import { motion } from "motion/react";
+import { Check, GraduationCap, Menu, Phone, Send, X } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { api } from "../lib/api";
 
 const PLANS = [
@@ -67,6 +67,7 @@ const EASE = [0.22, 1, 0.36, 1] as const;
 
 export default function Landing() {
   const [pub, setPub] = useState<PublicSettings>(DEFAULT_SETTINGS);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [reqForm, setReqForm] = useState({ centerName: "", phone: "", city: "" });
   const [sent, setSent] = useState(false);
   const [formErr, setFormErr] = useState("");
@@ -150,15 +151,61 @@ export default function Landing() {
             ))}
           </nav>
 
-          <div className="flex items-center shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <Link
               to="/login"
-              className="rounded-full bg-[#0a1330] px-5 py-2.5 text-sm font-semibold text-white transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#142352] hover:shadow-lg hover:shadow-[#0a1330]/20 active:translate-y-0 whitespace-nowrap shrink-0"
+              className="hidden sm:inline-flex rounded-full bg-[#0a1330] px-5 py-2.5 text-sm font-semibold text-white transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#142352] hover:shadow-lg hover:shadow-[#0a1330]/20 active:translate-y-0 whitespace-nowrap shrink-0"
             >
               Tizimga kirish
             </Link>
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen((v) => !v)}
+              aria-label={mobileNavOpen ? "Menyuni yopish" : "Menyuni ochish"}
+              aria-expanded={mobileNavOpen}
+              className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 bg-white text-[#0a1330] md:hidden"
+            >
+              {mobileNavOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
           </div>
         </div>
+
+        <AnimatePresence>
+          {mobileNavOpen && (
+            <motion.div
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={{ duration: 0.2 }}
+              className="overflow-hidden border-t border-slate-200 bg-white md:hidden"
+            >
+              <nav className="flex flex-col gap-1 px-6 py-4">
+                {[
+                  ["#imkoniyatlar", "Imkoniyatlar"],
+                  ["#face-id", "Face ID"],
+                  ["#tariflar", "Narxlar"],
+                  ["#aloqa", "Bog'lanish"],
+                ].map(([href, label]) => (
+                  <a
+                    key={href}
+                    href={href}
+                    onClick={() => setMobileNavOpen(false)}
+                    className="rounded-lg px-3 py-2.5 text-sm font-medium text-[#0a1330] hover:bg-slate-100"
+                  >
+                    {label}
+                  </a>
+                ))}
+                <Link
+                  to="/login"
+                  onClick={() => setMobileNavOpen(false)}
+                  className="mt-2 rounded-full bg-[#0a1330] px-5 py-2.5 text-center text-sm font-semibold text-white"
+                >
+                  Tizimga kirish
+                </Link>
+              </nav>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </motion.header>
 
       {/* Clean Centered Hero */}

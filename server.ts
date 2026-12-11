@@ -62,6 +62,31 @@ interface PlanDoc {
   createdAt: string;
 }
 
+interface SmsSettingsDoc {
+  enabled: boolean;
+  autoOnAbsent: boolean;
+  autoOnLate: boolean;
+  autoOnPayment: boolean;
+  absentTemplate: string;
+  paymentTemplate: string;
+  debtTemplate: string;
+}
+
+function defaultSmsSettings(): SmsSettingsDoc {
+  return {
+    enabled: true,
+    autoOnAbsent: true,
+    autoOnLate: false,
+    autoOnPayment: true,
+    absentTemplate:
+      "Hurmatli ota-ona, {student} bugun ({date}) «{group}» darsiga {status}. — {center}",
+    paymentTemplate:
+      "{center}: {student} uchun {amount} to'lov ({month}) qabul qilindi. Rahmat!",
+    debtTemplate:
+      "Hurmatli ota-ona, {student}ning «{group}» guruhidan {debt} qarzdorligi mavjud. Iltimos, to'lovni amalga oshiring. — {center}",
+  };
+}
+
 interface CenterDoc {
   _id: string;
   name: string;
@@ -81,6 +106,7 @@ interface CenterDoc {
       threshold: number;
       requireBlink: boolean;
     };
+    sms?: SmsSettingsDoc;
   };
 }
 
@@ -173,6 +199,35 @@ interface AuditLogDoc {
   createdAt: string;
 }
 
+interface SmsLogDoc {
+  _id: string;
+  centerId: string;
+  studentId?: string;
+  studentName: string;
+  phone: string;
+  groupId?: string;
+  groupName?: string;
+  dateKey?: string;
+  trigger: "attendance" | "payment" | "debt" | "manual";
+  message: string;
+  status: "sent" | "queued" | "failed";
+  provider?: string;
+  createdAt: string;
+}
+
+interface StudentScoreDoc {
+  _id: string;
+  centerId: string;
+  studentId: string;
+  groupId?: string;
+  title: string;
+  score: number;
+  maxScore: number;
+  date: string;
+  note?: string;
+  createdAt: string;
+}
+
 // Seed initial data matching backend seed.js
 const planStartId = uid();
 const planStdId = uid();
@@ -200,7 +255,10 @@ const centers: CenterDoc[] = [
     status: "active",
     subscriptionEndsAt: new Date(Date.now() + 26 * DAY).toISOString(),
     createdAt: new Date(Date.now() - 45 * DAY).toISOString(),
-    settings: { faceId: { enabled: true, threshold: 0.5, requireBlink: true } },
+    settings: {
+      faceId: { enabled: true, threshold: 0.5, requireBlink: true },
+      sms: defaultSmsSettings(),
+    },
   },
   {
     _id: centerBuxoroId,
@@ -213,7 +271,10 @@ const centers: CenterDoc[] = [
     status: "trial",
     trialEndsAt: new Date(Date.now() + 5 * DAY).toISOString(),
     createdAt: new Date(Date.now() - 9 * DAY).toISOString(),
-    settings: { faceId: { enabled: false, threshold: 0.5, requireBlink: true } },
+    settings: {
+      faceId: { enabled: false, threshold: 0.5, requireBlink: true },
+      sms: defaultSmsSettings(),
+    },
   },
   {
     _id: centerSamId,
@@ -226,7 +287,10 @@ const centers: CenterDoc[] = [
     status: "active",
     subscriptionEndsAt: new Date(Date.now() + 4 * DAY).toISOString(),
     createdAt: new Date(Date.now() - 62 * DAY).toISOString(),
-    settings: { faceId: { enabled: true, threshold: 0.5, requireBlink: true } },
+    settings: {
+      faceId: { enabled: true, threshold: 0.5, requireBlink: true },
+      sms: defaultSmsSettings(),
+    },
   },
 ];
 
@@ -399,6 +463,142 @@ const auditLogs: AuditLogDoc[] = [
   { _id: uid(), centerId: centerDemoId, userId: madinaId, action: "attendance", entity: "group", entityId: g1Id, ip: "192.168.1.24", createdAt: new Date(Date.now() - 1800000).toISOString() },
   { _id: uid(), centerId: centerDemoId, userId: demoManagerId, action: "create", entity: "payment", ip: "192.168.1.14", createdAt: new Date(Date.now() - 900000).toISOString() },
 ];
+
+const smsLogs: SmsLogDoc[] = [
+  {
+    _id: uid(),
+    centerId: centerDemoId,
+    studentId: sIds[3],
+    studentName: "Zilola Qodirova",
+    phone: "+998 93 504 00 04",
+    groupId: g1Id,
+    groupName: "Ingliz tili B1",
+    dateKey: todayStr(),
+    trigger: "attendance",
+    message: `Hurmatli ota-ona, Zilola Qodirova bugun (${todayStr()}) «Ingliz tili B1» darsiga kelmadi. — Nur ziyo (demo)`,
+    status: "queued",
+    createdAt: new Date(Date.now() - 3600000 * 3).toISOString(),
+  },
+  {
+    _id: uid(),
+    centerId: centerDemoId,
+    studentId: sIds[0],
+    studentName: "Aziz Rahimov",
+    phone: "+998 90 501 00 01",
+    groupId: g1Id,
+    groupName: "Ingliz tili B1",
+    trigger: "payment",
+    message: `Nur ziyo (demo): Aziz Rahimov uchun 850 000 so'm to'lov (${curMonth}) qabul qilindi. Rahmat!`,
+    status: "queued",
+    createdAt: new Date(Date.now() - 4 * DAY).toISOString(),
+  },
+];
+
+const studentScores: StudentScoreDoc[] = [
+  { _id: uid(), centerId: centerDemoId, studentId: sIds[0], groupId: g1Id, title: "Unit 4 Grammar Test", score: 94, maxScore: 100, date: new Date(Date.now() - 5 * DAY).toISOString().slice(0, 10), note: "A'lo natija", createdAt: new Date(Date.now() - 5 * DAY).toISOString() },
+  { _id: uid(), centerId: centerDemoId, studentId: sIds[0], groupId: g1Id, title: "Speaking Practice", score: 90, maxScore: 100, date: new Date(Date.now() - 2 * DAY).toISOString().slice(0, 10), createdAt: new Date(Date.now() - 2 * DAY).toISOString() },
+  { _id: uid(), centerId: centerDemoId, studentId: sIds[1], groupId: g1Id, title: "Unit 4 Grammar Test", score: 88, maxScore: 100, date: new Date(Date.now() - 5 * DAY).toISOString().slice(0, 10), createdAt: new Date(Date.now() - 5 * DAY).toISOString() },
+  { _id: uid(), centerId: centerDemoId, studentId: sIds[1], groupId: g3Id, title: "IELTS Reading Mock", score: 86, maxScore: 100, date: new Date(Date.now() - 1 * DAY).toISOString().slice(0, 10), createdAt: new Date(Date.now() - 1 * DAY).toISOString() },
+  { _id: uid(), centerId: centerDemoId, studentId: sIds[2], groupId: g2Id, title: "React Hooks Loyihasi", score: 92, maxScore: 100, date: new Date(Date.now() - 4 * DAY).toISOString().slice(0, 10), note: "Toza kod", createdAt: new Date(Date.now() - 4 * DAY).toISOString() },
+  { _id: uid(), centerId: centerDemoId, studentId: sIds[2], groupId: g1Id, title: "Unit 4 Grammar Test", score: 78, maxScore: 100, date: new Date(Date.now() - 5 * DAY).toISOString().slice(0, 10), createdAt: new Date(Date.now() - 5 * DAY).toISOString() },
+  { _id: uid(), centerId: centerDemoId, studentId: sIds[4], groupId: g2Id, title: "React Hooks Loyihasi", score: 84, maxScore: 100, date: new Date(Date.now() - 4 * DAY).toISOString().slice(0, 10), createdAt: new Date(Date.now() - 4 * DAY).toISOString() },
+  { _id: uid(), centerId: centerDemoId, studentId: sIds[4], groupId: g3Id, title: "IELTS Reading Mock", score: 76, maxScore: 100, date: new Date(Date.now() - 1 * DAY).toISOString().slice(0, 10), createdAt: new Date(Date.now() - 1 * DAY).toISOString() },
+  { _id: uid(), centerId: centerDemoId, studentId: sIds[3], groupId: g1Id, title: "Unit 4 Grammar Test", score: 71, maxScore: 100, date: new Date(Date.now() - 5 * DAY).toISOString().slice(0, 10), createdAt: new Date(Date.now() - 5 * DAY).toISOString() },
+];
+
+let eskizTokenCache: { token: string; expiresAt: number } | null = null;
+
+function formatSomServer(n: number): string {
+  return (n || 0).toLocaleString("ru-RU").replace(/\u00a0/g, " ") + " so'm";
+}
+
+function renderSmsTemplate(tpl: string, vars: Record<string, string>): string {
+  let out = tpl;
+  for (const [k, v] of Object.entries(vars)) {
+    out = out.split(`{${k}}`).join(v);
+  }
+  return out.trim();
+}
+
+function isGatewayConfigured(): boolean {
+  return Boolean(
+    process.env.SMS_WEBHOOK_URL ||
+      (process.env.ESKIZ_EMAIL && process.env.ESKIZ_PASSWORD)
+  );
+}
+
+async function dispatchSmsGateway(phone: string, message: string): Promise<{ status: "sent" | "queued" | "failed"; provider?: string }> {
+  const cleanPhone = phone.replace(/[^\d]/g, "");
+  if (!cleanPhone || cleanPhone.length < 9) {
+    return { status: "failed" };
+  }
+
+  if (process.env.SMS_WEBHOOK_URL) {
+    try {
+      const resp = await fetch(process.env.SMS_WEBHOOK_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: cleanPhone, message }),
+      });
+      return { status: resp.ok ? "sent" : "failed", provider: "webhook" };
+    } catch {
+      return { status: "failed", provider: "webhook" };
+    }
+  }
+
+  if (process.env.ESKIZ_EMAIL && process.env.ESKIZ_PASSWORD) {
+    try {
+      if (!eskizTokenCache || Date.now() >= eskizTokenCache.expiresAt) {
+        const authRes = await fetch("https://notify.eskiz.uz/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: process.env.ESKIZ_EMAIL,
+            password: process.env.ESKIZ_PASSWORD,
+          }),
+        });
+        const authData = (await authRes.json().catch(() => ({}))) as { data?: { token?: string } };
+        if (authData?.data?.token) {
+          eskizTokenCache = {
+            token: authData.data.token,
+            expiresAt: Date.now() + 25 * DAY,
+          };
+        }
+      }
+      if (!eskizTokenCache?.token) return { status: "failed", provider: "eskiz" };
+      const sendRes = await fetch("https://notify.eskiz.uz/api/message/sms/send", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${eskizTokenCache.token}`,
+        },
+        body: JSON.stringify({
+          mobile_phone: cleanPhone,
+          message,
+          from: process.env.ESKIZ_FROM || "4546",
+        }),
+      });
+      return { status: sendRes.ok ? "sent" : "failed", provider: "eskiz" };
+    } catch {
+      return { status: "failed", provider: "eskiz" };
+    }
+  }
+
+  return { status: "queued" };
+}
+
+async function createAndDispatchSms(entry: Omit<SmsLogDoc, "_id" | "status" | "createdAt">): Promise<SmsLogDoc> {
+  const res = await dispatchSmsGateway(entry.phone, entry.message);
+  const doc: SmsLogDoc = {
+    ...entry,
+    _id: uid(),
+    status: res.status,
+    provider: res.provider,
+    createdAt: new Date().toISOString(),
+  };
+  smsLogs.unshift(doc);
+  return doc;
+}
 
 const globalSettings: {
   platformName: string;
@@ -750,7 +950,10 @@ app.post("/api/super/centers", authMiddleware, superOnly, (req: AuthedReq, res) 
     status: "trial",
     trialEndsAt: new Date(Date.now() + days * DAY).toISOString(),
     createdAt: new Date().toISOString(),
-    settings: { faceId: { enabled: true, threshold: 0.5, requireBlink: true } },
+    settings: {
+      faceId: { enabled: true, threshold: 0.5, requireBlink: true },
+      sms: defaultSmsSettings(),
+    },
   };
   centers.unshift(newCenter);
   users.push({
@@ -1081,15 +1284,42 @@ app.get("/api/students", authMiddleware, needCenter, allow("admin", "manager", "
   const cid = req.centerId!;
   const q = String(req.query.q || "").toLowerCase();
   const status = String(req.query.status || "");
+  const month = monthStr();
   let allowedIds: Set<string> | null = null;
   if (req.role === "teacher") {
     allowedIds = new Set(groups.filter((g) => g.centerId === cid && g.teacherId === req.user!._id).flatMap((g) => g.students));
   }
+  const activeCenterGroups = groups.filter((g) => g.centerId === cid && g.status === "active");
   const items = students
     .filter((s) => s.centerId === cid)
     .filter((s) => !allowedIds || allowedIds.has(s._id))
     .filter((s) => (!status || s.status === status) && (!q || [s.fullName, s.phone, s.parentPhone].some((v) => v?.toLowerCase().includes(q))))
-    .map(({ faceDescriptor: _f, ...rest }) => rest);
+    .map(({ faceDescriptor: _f, ...rest }) => {
+      const studentGroups = activeCenterGroups.filter((g) => g.students.includes(rest._id));
+      const groupDebts = studentGroups.map((g) => {
+        const paid = payments
+          .filter((p) => p.centerId === cid && p.studentId === rest._id && p.groupId === g._id && p.month === month)
+          .reduce((sum, p) => sum + p.amount, 0);
+        const owed = rest.status === "active" ? Math.max(0, (g.monthlyPrice || 0) - paid) : 0;
+        return {
+          groupId: g._id,
+          groupName: g.name,
+          monthlyPrice: g.monthlyPrice || 0,
+          paid,
+          owed,
+        };
+      });
+      const paidThisMonth = payments
+        .filter((p) => p.centerId === cid && p.studentId === rest._id && p.month === month)
+        .reduce((sum, p) => sum + p.amount, 0);
+      const owed = groupDebts.reduce((sum, g) => sum + g.owed, 0);
+      return {
+        ...rest,
+        owed,
+        paidThisMonth,
+        groupDebts,
+      };
+    });
   res.json({ items, total: items.length });
 });
 
@@ -1332,20 +1562,84 @@ app.get("/api/payments/debtors", authMiddleware, needCenter, allow("admin", "man
   res.json({ items, total: items.length });
 });
 
+app.get("/api/payments/stats", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const cid = req.centerId!;
+  const month = String(req.query.month || monthStr());
+  const monthPayments = payments.filter((p) => p.centerId === cid && p.month === month);
+  const totalCollected = monthPayments.reduce((s, p) => s + p.amount, 0);
+
+  const activeStudentIds = new Set(students.filter((s) => s.centerId === cid && s.status === "active").map((s) => s._id));
+  const totalExpected = groups
+    .filter((g) => g.centerId === cid && g.status === "active")
+    .reduce((sum, g) => sum + (g.monthlyPrice || 0) * g.students.filter((sid) => activeStudentIds.has(sid)).length, 0);
+
+  const debtors = calcDebtors(cid, month);
+  const totalDebt = debtors.reduce((s, d) => s + d.owed, 0);
+  const debtorsCount = new Set(debtors.map((d) => d.studentId)).size;
+  const collectionRate = totalExpected > 0 ? Math.min(100, Math.round((totalCollected / totalExpected) * 100)) : 0;
+
+  const methods: Array<PaymentDoc["method"]> = ["cash", "card", "click", "payme", "transfer"];
+  const byMethod = methods.map((m) => {
+    const filtered = monthPayments.filter((p) => p.method === m);
+    return {
+      method: m,
+      amount: filtered.reduce((s, p) => s + p.amount, 0),
+      count: filtered.length,
+    };
+  });
+
+  const trendMap = new Map<string, { amount: number; count: number }>();
+  for (const p of payments.filter((x) => x.centerId === cid)) {
+    const cur = trendMap.get(p.month) || { amount: 0, count: 0 };
+    cur.amount += p.amount;
+    cur.count += 1;
+    trendMap.set(p.month, cur);
+  }
+  const monthlyTrend = Array.from(trendMap.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .slice(-6)
+    .map(([m, v]) => ({ month: m, amount: v.amount, count: v.count }));
+
+  res.json({
+    month,
+    totalCollected,
+    totalExpected,
+    totalDebt,
+    debtorsCount,
+    paymentsCount: monthPayments.length,
+    collectionRate,
+    byMethod,
+    monthlyTrend,
+  });
+});
+
 app.get("/api/payments", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
   const month = String(req.query.month || "");
   const method = String(req.query.method || "");
+  const studentId = String(req.query.studentId || "");
+  const q = String(req.query.q || "").toLowerCase();
   const items = payments
-    .filter((p) => p.centerId === req.centerId && (!month || p.month === month) && (!method || p.method === method))
-    .map((p) => ({
-      ...p,
-      studentId: students.find((s) => s._id === p.studentId) ? { _id: p.studentId, fullName: students.find((s) => s._id === p.studentId)!.fullName } : null,
-      groupId: groups.find((g) => g._id === p.groupId) ? { _id: p.groupId, name: groups.find((g) => g._id === p.groupId)!.name } : null,
-    }));
+    .filter(
+      (p) =>
+        p.centerId === req.centerId &&
+        (!month || p.month === month) &&
+        (!method || p.method === method) &&
+        (!studentId || p.studentId === studentId)
+    )
+    .map((p) => {
+      const st = students.find((s) => s._id === p.studentId);
+      const gr = groups.find((g) => g._id === p.groupId);
+      return {
+        ...p,
+        studentId: st ? { _id: st._id, fullName: st.fullName } : null,
+        groupId: gr ? { _id: gr._id, name: gr.name } : null,
+      };
+    })
+    .filter((p) => !q || p.studentId?.fullName?.toLowerCase().includes(q) || p.groupId?.name?.toLowerCase().includes(q) || p.note?.toLowerCase().includes(q));
   res.json({ items, total: items.length });
 });
 
-app.post("/api/payments", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+app.post("/api/payments", authMiddleware, needCenter, allow("admin", "manager"), async (req: AuthedReq, res) => {
   const p: PaymentDoc = {
     _id: uid(),
     centerId: req.centerId!,
@@ -1363,7 +1657,37 @@ app.post("/api/payments", authMiddleware, needCenter, allow("admin", "manager"),
   }
   payments.unshift(p);
   addAudit(req, "create", "payment", p._id);
-  res.status(201).json(p);
+
+  let smsSent = false;
+  const center = req.center!;
+  const smsCfg = center.settings.sms || defaultSmsSettings();
+  if (smsCfg.enabled && smsCfg.autoOnPayment) {
+    const st = students.find((s) => s._id === p.studentId && s.centerId === req.centerId);
+    const phone = st?.parentPhone || st?.phone;
+    if (st && phone) {
+      const grp = groups.find((g) => g._id === p.groupId);
+      const msg = renderSmsTemplate(smsCfg.paymentTemplate, {
+        center: center.name,
+        student: st.fullName,
+        group: grp?.name || "O'quv kursi",
+        amount: formatSomServer(p.amount),
+        month: p.month,
+      });
+      await createAndDispatchSms({
+        centerId: req.centerId!,
+        studentId: st._id,
+        studentName: st.fullName,
+        phone,
+        groupId: grp?._id,
+        groupName: grp?.name,
+        trigger: "payment",
+        message: msg,
+      });
+      smsSent = true;
+    }
+  }
+
+  res.status(201).json({ ...p, smsSent });
 });
 
 app.put("/api/payments/:id", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
@@ -1435,7 +1759,7 @@ app.get("/api/attendance/faces", authMiddleware, needCenter, allow("admin", "man
   });
 });
 
-app.post("/api/attendance/bulk", authMiddleware, needCenter, allow("admin", "manager", "teacher"), (req: AuthedReq, res) => {
+app.post("/api/attendance/bulk", authMiddleware, needCenter, allow("admin", "manager", "teacher"), async (req: AuthedReq, res) => {
   const { groupId, date = todayStr(), records } = req.body;
   const g = groups.find((x) => x._id === groupId && x.centerId === req.centerId);
   if (!g) {
@@ -1450,7 +1774,11 @@ app.post("/api/attendance/bulk", authMiddleware, needCenter, allow("admin", "man
     res.status(400).json({ message: "Ro'yxat noto'g'ri" });
     return;
   }
+  const center = req.center!;
+  const smsCfg = center.settings.sms || defaultSmsSettings();
   let saved = 0;
+  let smsSent = 0;
+
   for (const rec of records) {
     if (!g.students.includes(rec.studentId) || !["present", "late", "absent", "excused"].includes(rec.status)) continue;
     const existing = attendances.find((a) => a.groupId === g._id && a.studentId === rec.studentId && a.date === date);
@@ -1469,9 +1797,417 @@ app.post("/api/attendance/bulk", authMiddleware, needCenter, allow("admin", "man
       });
     }
     saved += 1;
+
+    const shouldNotify =
+      smsCfg.enabled &&
+      ((rec.status === "absent" && smsCfg.autoOnAbsent) ||
+        (rec.status === "late" && smsCfg.autoOnLate));
+    if (shouldNotify) {
+      const alreadySent = smsLogs.some(
+        (l) =>
+          l.centerId === req.centerId &&
+          l.studentId === rec.studentId &&
+          l.groupId === g._id &&
+          l.dateKey === date &&
+          l.trigger === "attendance"
+      );
+      if (!alreadySent) {
+        const st = students.find((s) => s._id === rec.studentId && s.centerId === req.centerId);
+        const phone = st?.parentPhone || st?.phone;
+        if (st && phone) {
+          const statusLabel = rec.status === "late" ? "kech qoldi" : "kelmadi";
+          const msg = renderSmsTemplate(smsCfg.absentTemplate, {
+            center: center.name,
+            student: st.fullName,
+            group: g.name,
+            date,
+            status: statusLabel,
+          });
+          await createAndDispatchSms({
+            centerId: req.centerId!,
+            studentId: st._id,
+            studentName: st.fullName,
+            phone,
+            groupId: g._id,
+            groupName: g.name,
+            dateKey: date,
+            trigger: "attendance",
+            message: msg,
+          });
+          smsSent += 1;
+        }
+      }
+    }
   }
   addAudit(req, "attendance", "group", g._id);
-  res.json({ saved });
+  res.json({ saved, smsSent });
+});
+
+// SMS Notifications
+app.get("/api/sms", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const cid = req.centerId!;
+  const center = req.center!;
+  if (!center.settings.sms) center.settings.sms = defaultSmsSettings();
+  const trigger = String(req.query.trigger || "");
+  const q = String(req.query.q || "").toLowerCase();
+  const logs = smsLogs.filter(
+    (l) =>
+      l.centerId === cid &&
+      (!trigger || l.trigger === trigger) &&
+      (!q ||
+        l.studentName.toLowerCase().includes(q) ||
+        l.phone.toLowerCase().includes(q) ||
+        l.message.toLowerCase().includes(q))
+  );
+  res.json({
+    settings: center.settings.sms,
+    logs,
+    gatewayConfigured: isGatewayConfigured(),
+  });
+});
+
+app.put("/api/sms/settings", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const center = req.center!;
+  const cur = center.settings.sms || defaultSmsSettings();
+  center.settings.sms = {
+    enabled: req.body.enabled !== undefined ? !!req.body.enabled : cur.enabled,
+    autoOnAbsent: req.body.autoOnAbsent !== undefined ? !!req.body.autoOnAbsent : cur.autoOnAbsent,
+    autoOnLate: req.body.autoOnLate !== undefined ? !!req.body.autoOnLate : cur.autoOnLate,
+    autoOnPayment: req.body.autoOnPayment !== undefined ? !!req.body.autoOnPayment : cur.autoOnPayment,
+    absentTemplate: req.body.absentTemplate ? String(req.body.absentTemplate) : cur.absentTemplate,
+    paymentTemplate: req.body.paymentTemplate ? String(req.body.paymentTemplate) : cur.paymentTemplate,
+    debtTemplate: req.body.debtTemplate ? String(req.body.debtTemplate) : cur.debtTemplate,
+  };
+  addAudit(req, "update", "sms_settings", center._id);
+  res.json(center.settings.sms);
+});
+
+app.post("/api/sms/send", authMiddleware, needCenter, allow("admin", "manager"), async (req: AuthedReq, res) => {
+  const cid = req.centerId!;
+  const center = req.center!;
+  const messageRaw = String(req.body.message || "").trim();
+  if (!messageRaw) {
+    res.status(400).json({ message: "Xabar matni kiritilishi shart" });
+    return;
+  }
+
+  const targetType = String(req.body.targetType || "student");
+  const recipients: Array<{ studentId?: string; studentName: string; phone: string; groupName?: string }> = [];
+
+  if (targetType === "group" && req.body.groupId) {
+    const grp = groups.find((g) => g._id === String(req.body.groupId) && g.centerId === cid);
+    if (!grp) {
+      res.status(404).json({ message: "Guruh topilmadi" });
+      return;
+    }
+    for (const sid of grp.students) {
+      const st = students.find((s) => s._id === sid && s.centerId === cid && s.status === "active");
+      const phone = st?.parentPhone || st?.phone;
+      if (st && phone) {
+        recipients.push({ studentId: st._id, studentName: st.fullName, phone, groupName: grp.name });
+      }
+    }
+  } else if (targetType === "custom" && req.body.phone) {
+    recipients.push({
+      studentName: String(req.body.recipientName || "Qabul qiluvchi"),
+      phone: String(req.body.phone).trim(),
+    });
+  } else if (req.body.studentId) {
+    const st = students.find((s) => s._id === String(req.body.studentId) && s.centerId === cid);
+    const phone = st?.parentPhone || st?.phone;
+    if (!st || !phone) {
+      res.status(400).json({ message: "O'quvchi telefon raqami topilmadi" });
+      return;
+    }
+    recipients.push({ studentId: st._id, studentName: st.fullName, phone });
+  }
+
+  if (recipients.length === 0) {
+    res.status(400).json({ message: "Telefon raqami mavjud qabul qiluvchilar topilmadi" });
+    return;
+  }
+
+  const sentItems: SmsLogDoc[] = [];
+  for (const r of recipients) {
+    const msg = renderSmsTemplate(messageRaw, {
+      center: center.name,
+      student: r.studentName,
+      group: r.groupName || "",
+      date: todayStr(),
+    });
+    const doc = await createAndDispatchSms({
+      centerId: cid,
+      studentId: r.studentId,
+      studentName: r.studentName,
+      phone: r.phone,
+      groupName: r.groupName,
+      trigger: "manual",
+      message: msg,
+    });
+    sentItems.push(doc);
+  }
+  addAudit(req, "send", "sms");
+  res.status(201).json({ count: sentItems.length, items: sentItems });
+});
+
+app.post("/api/sms/remind-debtors", authMiddleware, needCenter, allow("admin", "manager"), async (req: AuthedReq, res) => {
+  const cid = req.centerId!;
+  const center = req.center!;
+  const smsCfg = center.settings.sms || defaultSmsSettings();
+  const debtors = calcDebtors(cid, monthStr());
+  if (debtors.length === 0) {
+    res.json({ count: 0 });
+    return;
+  }
+  let count = 0;
+  for (const d of debtors) {
+    const phone = d.parentPhone || d.phone;
+    if (!phone) continue;
+    const msg = renderSmsTemplate(smsCfg.debtTemplate, {
+      center: center.name,
+      student: d.fullName,
+      group: d.groupName,
+      debt: formatSomServer(d.owed),
+      date: todayStr(),
+    });
+    await createAndDispatchSms({
+      centerId: cid,
+      studentId: d.studentId,
+      studentName: d.fullName,
+      phone,
+      groupId: d.groupId,
+      groupName: d.groupName,
+      trigger: "debt",
+      message: msg,
+    });
+    count += 1;
+  }
+  addAudit(req, "remind_debtors", "sms");
+  res.status(201).json({ count });
+});
+
+app.delete("/api/sms/:id", authMiddleware, needCenter, allow("admin", "manager"), (req: AuthedReq, res) => {
+  const idx = smsLogs.findIndex((l) => l._id === req.params.id && l.centerId === req.centerId);
+  if (idx === -1) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  smsLogs.splice(idx, 1);
+  res.json({ ok: true });
+});
+
+// Student Rating & Scores
+app.get("/api/rating", authMiddleware, needCenter, allow("admin", "manager", "teacher"), (req: AuthedReq, res) => {
+  const cid = req.centerId!;
+  const groupIdFilter = String(req.query.groupId || "");
+  const q = String(req.query.q || "").toLowerCase();
+  const sortKey = String(req.query.sort || "rating");
+
+  const centerGroups = groups.filter(
+    (g) =>
+      g.centerId === cid &&
+      g.status === "active" &&
+      (req.role !== "teacher" || g.teacherId === req.user!._id)
+  );
+  const allowedStudentIds =
+    req.role === "teacher" ? new Set(centerGroups.flatMap((g) => g.students)) : null;
+
+  let cStudents = students.filter((s) => s.centerId === cid && s.status === "active");
+  if (allowedStudentIds) cStudents = cStudents.filter((s) => allowedStudentIds.has(s._id));
+  if (groupIdFilter) {
+    const grp = centerGroups.find((g) => g._id === groupIdFilter);
+    const gSet = new Set(grp?.students || []);
+    cStudents = cStudents.filter((s) => gSet.has(s._id));
+  }
+  if (q) {
+    cStudents = cStudents.filter((s) => s.fullName.toLowerCase().includes(q));
+  }
+
+  const rows = cStudents.map((st) => {
+    const stGroups = centerGroups.filter((g) => g.students.includes(st._id));
+    const stAtt = attendances.filter(
+      (a) => a.centerId === cid && a.studentId === st._id && (!groupIdFilter || a.groupId === groupIdFilter)
+    );
+    const presentCount = stAtt.filter((a) => a.status === "present").length;
+    const lateCount = stAtt.filter((a) => a.status === "late").length;
+    const absentCount = stAtt.filter((a) => a.status === "absent").length;
+    const excusedCount = stAtt.filter((a) => a.status === "excused").length;
+    const totalSessions = stAtt.length;
+    const attendancePercent =
+      totalSessions > 0
+        ? Math.round(((presentCount + lateCount * 0.7 + excusedCount * 0.5) / totalSessions) * 100)
+        : 0;
+
+    const stScores = studentScores
+      .filter(
+        (sc) => sc.centerId === cid && sc.studentId === st._id && (!groupIdFilter || sc.groupId === groupIdFilter)
+      )
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((sc) => ({
+        ...sc,
+        groupName: groups.find((g) => g._id === sc.groupId)?.name,
+      }));
+
+    const scoresCount = stScores.length;
+    const avgScore =
+      scoresCount > 0
+        ? Math.round(
+            stScores.reduce((sum, sc) => sum + (sc.maxScore > 0 ? (sc.score / sc.maxScore) * 100 : sc.score), 0) /
+              scoresCount
+          )
+        : 0;
+
+    let rating = 0;
+    if (scoresCount > 0 && totalSessions > 0) {
+      rating = Math.round(avgScore * 0.6 + attendancePercent * 0.4);
+    } else if (scoresCount > 0) {
+      rating = avgScore;
+    } else if (totalSessions > 0) {
+      rating = attendancePercent;
+    }
+
+    const tier: "A'lochi" | "Faol" | "O'rta" | "E'tibor kerak" =
+      rating >= 85 ? "A'lochi" : rating >= 70 ? "Faol" : rating >= 50 ? "O'rta" : "E'tibor kerak";
+
+    return {
+      rank: 0,
+      studentId: st._id,
+      fullName: st.fullName,
+      phone: st.phone || st.parentPhone,
+      groupNames: stGroups.map((g) => g.name),
+      avgScore,
+      scoresCount,
+      attendancePercent,
+      presentCount,
+      lateCount,
+      absentCount,
+      totalSessions,
+      rating,
+      tier,
+      recentScores: stScores,
+    };
+  });
+
+  rows.sort((a, b) => {
+    if (sortKey === "score") return b.avgScore - a.avgScore || b.rating - a.rating;
+    if (sortKey === "attendance") return b.attendancePercent - a.attendancePercent || b.rating - a.rating;
+    return b.rating - a.rating || b.avgScore - a.avgScore || b.attendancePercent - a.attendancePercent;
+  });
+
+  rows.forEach((r, idx) => {
+    r.rank = idx + 1;
+  });
+
+  const totalStudents = rows.length;
+  const avgRating = totalStudents
+    ? Math.round(rows.reduce((s, r) => s + r.rating, 0) / totalStudents)
+    : 0;
+  const avgAttendance = totalStudents
+    ? Math.round(rows.reduce((s, r) => s + r.attendancePercent, 0) / totalStudents)
+    : 0;
+  const scoredRows = rows.filter((r) => r.scoresCount > 0);
+  const avgScore = scoredRows.length
+    ? Math.round(scoredRows.reduce((s, r) => s + r.avgScore, 0) / scoredRows.length)
+    : 0;
+
+  res.json({
+    items: rows,
+    summary: {
+      totalStudents,
+      avgRating,
+      avgAttendance,
+      avgScore,
+      topStudentName: rows[0]?.fullName,
+    },
+  });
+});
+
+app.post("/api/rating/scores", authMiddleware, needCenter, allow("admin", "manager", "teacher"), (req: AuthedReq, res) => {
+  const cid = req.centerId!;
+  const studentId = String(req.body.studentId || "");
+  const title = String(req.body.title || "").trim();
+  const score = Number(req.body.score);
+  const maxScore = Math.max(1, Number(req.body.maxScore) || 100);
+  const st = students.find((s) => s._id === studentId && s.centerId === cid);
+  if (!st) {
+    res.status(404).json({ message: "O'quvchi topilmadi" });
+    return;
+  }
+  if (!title) {
+    res.status(400).json({ message: "Mavzu yoki imtihon nomini kiriting" });
+    return;
+  }
+  if (!Number.isFinite(score) || score < 0 || score > maxScore) {
+    res.status(400).json({ message: `Ball 0 va ${maxScore} orasida bo'lishi kerak` });
+    return;
+  }
+  const doc: StudentScoreDoc = {
+    _id: uid(),
+    centerId: cid,
+    studentId,
+    groupId: req.body.groupId ? String(req.body.groupId) : undefined,
+    title,
+    score,
+    maxScore,
+    date: String(req.body.date || todayStr()),
+    note: req.body.note ? String(req.body.note).trim() : undefined,
+    createdAt: new Date().toISOString(),
+  };
+  studentScores.unshift(doc);
+  addAudit(req, "create", "student_score", doc._id);
+  res.status(201).json(doc);
+});
+
+app.post("/api/rating/scores/bulk", authMiddleware, needCenter, allow("admin", "manager", "teacher"), (req: AuthedReq, res) => {
+  const cid = req.centerId!;
+  const groupId = String(req.body.groupId || "");
+  const title = String(req.body.title || "").trim();
+  const maxScore = Math.max(1, Number(req.body.maxScore) || 100);
+  const date = String(req.body.date || todayStr());
+  const items = Array.isArray(req.body.items) ? req.body.items : [];
+  if (!title) {
+    res.status(400).json({ message: "Baholash nomini kiriting" });
+    return;
+  }
+  const grp = groups.find((g) => g._id === groupId && g.centerId === cid);
+  if (!grp) {
+    res.status(404).json({ message: "Guruh topilmadi" });
+    return;
+  }
+  if (req.role === "teacher" && grp.teacherId !== req.user!._id) {
+    res.status(403).json({ message: "Bu guruh sizniki emas" });
+    return;
+  }
+  let saved = 0;
+  for (const item of items) {
+    const val = Number(item.score);
+    if (!item.studentId || !Number.isFinite(val) || val < 0 || val > maxScore) continue;
+    studentScores.unshift({
+      _id: uid(),
+      centerId: cid,
+      studentId: String(item.studentId),
+      groupId: grp._id,
+      title,
+      score: val,
+      maxScore,
+      date,
+      note: item.note ? String(item.note).trim() : undefined,
+      createdAt: new Date().toISOString(),
+    });
+    saved += 1;
+  }
+  addAudit(req, "bulk_score", "group", grp._id);
+  res.status(201).json({ saved });
+});
+
+app.delete("/api/rating/scores/:id", authMiddleware, needCenter, allow("admin", "manager", "teacher"), (req: AuthedReq, res) => {
+  const idx = studentScores.findIndex((s) => s._id === req.params.id && s.centerId === req.centerId);
+  if (idx === -1) {
+    res.status(404).json({ message: "Topilmadi" });
+    return;
+  }
+  studentScores.splice(idx, 1);
+  res.json({ ok: true });
 });
 
 // Center Settings

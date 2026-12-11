@@ -248,11 +248,16 @@ export default function Attendance() {
         status: status[s._id] || "absent",
         method: method[s._id] || "manual",
       }));
-      const d = await api<{ saved: number }>("/attendance/bulk", {
+      const d = await api<{ saved: number; smsSent?: number }>("/attendance/bulk", {
         method: "POST",
         body: { groupId: gid, date, records },
       });
-      setMsg({ t: `Davomat saqlandi (${d.saved} ta o'quvchi)`, err: false });
+      setMsg({
+        t: `Davomat saqlandi (${d.saved} ta o'quvchi${
+          d.smsSent ? ` · ${d.smsSent} ta ota-onaga SMS yuborildi` : ""
+        })`,
+        err: false,
+      });
     } catch (e) {
       setMsg({ t: e instanceof Error ? e.message : "Saqlashda xatolik", err: true });
     } finally {

@@ -7,7 +7,9 @@ import Attendance from "./pages/Attendance";
 import Dashboard from "./pages/Dashboard";
 import Landing from "./pages/Landing";
 import Login from "./pages/Login";
+import Rating from "./pages/Rating";
 import Settings from "./pages/Settings";
+import SmsNotifications from "./pages/SmsNotifications";
 import {
   Audit,
   Centers,
@@ -71,8 +73,10 @@ export default function App() {
           <Route path="groups" element={guard(ALL, <Groups />)} />
           <Route path="staff" element={guard(A, <Staff />)} />
           <Route path="attendance" element={guard(ALL, <Attendance />)} />
+          <Route path="rating" element={guard(ALL, <Rating />)} />
           <Route path="payments" element={guard(AM, <Payments />)} />
           <Route path="debtors" element={guard(AM, <Debtors />)} />
+          <Route path="sms" element={guard(AM, <SmsNotifications />)} />
           <Route path="settings" element={guard(A, <Settings />)} />
           <Route path="super" element={guard(S, <SuperDashboard />)} />
           <Route path="super/requests" element={guard(S, <TrialRequests />)} />

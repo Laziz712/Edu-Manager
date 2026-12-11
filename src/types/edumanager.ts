@@ -258,3 +258,72 @@ export interface GlobalSettings {
   supportTelegram?: string;
   trialDays?: number | string;
 }
+
+export type SmsTrigger = "attendance" | "payment" | "debt" | "manual";
+export type SmsStatus = "sent" | "queued" | "failed";
+
+export interface SmsSettings {
+  enabled: boolean;
+  autoOnAbsent: boolean;
+  autoOnLate: boolean;
+  autoOnPayment: boolean;
+  absentTemplate: string;
+  paymentTemplate: string;
+  debtTemplate: string;
+}
+
+export interface SmsLog {
+  _id: string;
+  studentId?: string;
+  studentName: string;
+  phone: string;
+  groupName?: string;
+  trigger: SmsTrigger;
+  message: string;
+  status: SmsStatus;
+  provider?: string;
+  createdAt: string;
+}
+
+export interface StudentScoreItem {
+  _id: string;
+  studentId: string;
+  groupId?: string;
+  groupName?: string;
+  title: string;
+  score: number;
+  maxScore: number;
+  date: string;
+  note?: string;
+  createdAt: string;
+}
+
+export interface StudentRatingRow {
+  rank: number;
+  studentId: string;
+  fullName: string;
+  phone?: string;
+  groupNames: string[];
+  avgScore: number;
+  scoresCount: number;
+  attendancePercent: number;
+  presentCount: number;
+  lateCount: number;
+  absentCount: number;
+  totalSessions: number;
+  rating: number;
+  tier: "A'lochi" | "Faol" | "O'rta" | "E'tibor kerak";
+  recentScores: StudentScoreItem[];
+}
+
+export interface RatingOverview {
+  items: StudentRatingRow[];
+  summary: {
+    totalStudents: number;
+    avgRating: number;
+    avgAttendance: number;
+    avgScore: number;
+    topStudentName?: string;
+  };
+}
+

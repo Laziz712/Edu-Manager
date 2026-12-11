@@ -32,6 +32,15 @@ interface StoreData {
         threshold: number;
         requireBlink: boolean;
       };
+      sms?: {
+        enabled: boolean;
+        autoOnAbsent: boolean;
+        autoOnLate: boolean;
+        autoOnPayment: boolean;
+        absentTemplate: string;
+        paymentTemplate: string;
+        debtTemplate: string;
+      };
     };
   }>;
   users: Array<{
@@ -131,6 +140,33 @@ interface StoreData {
     supportTelegram: string;
     trialDays: number;
   };
+  smsLogs: Array<{
+    _id: string;
+    centerId: string;
+    studentId?: string;
+    studentName: string;
+    phone: string;
+    groupId?: string;
+    groupName?: string;
+    dateKey?: string;
+    trigger: "attendance" | "payment" | "debt" | "manual";
+    message: string;
+    status: "sent" | "queued" | "failed";
+    provider?: string;
+    createdAt: string;
+  }>;
+  studentScores: Array<{
+    _id: string;
+    centerId: string;
+    studentId: string;
+    groupId?: string;
+    title: string;
+    score: number;
+    maxScore: number;
+    date: string;
+    note?: string;
+    createdAt: string;
+  }>;
 }
 
 const uid = () =>
@@ -141,6 +177,33 @@ const uid = () =>
 const todayStr = () => new Date().toLocaleDateString("en-CA");
 const monthStr = () => todayStr().slice(0, 7);
 const weekdayStr = () => ["Ya", "Du", "Se", "Ch", "Pa", "Ju", "Sh"][new Date().getDay()];
+
+function defaultSmsSettings() {
+  return {
+    enabled: true,
+    autoOnAbsent: true,
+    autoOnLate: false,
+    autoOnPayment: true,
+    absentTemplate:
+      "Hurmatli ota-ona, {student} bugun ({date}) «{group}» darsiga {status}. — {center}",
+    paymentTemplate:
+      "{center}: {student} uchun {amount} to'lov ({month}) qabul qilindi. Rahmat!",
+    debtTemplate:
+      "Hurmatli ota-ona, {student}ning «{group}» guruhidan {debt} qarzdorligi mavjud. Iltimos, to'lovni amalga oshiring. — {center}",
+  };
+}
+
+function formatSomLocal(n: number): string {
+  return (n || 0).toLocaleString("ru-RU").replace(/\u00a0/g, " ") + " so'm";
+}
+
+function renderSmsTemplate(tpl: string, vars: Record<string, string>): string {
+  let out = tpl;
+  for (const [k, v] of Object.entries(vars)) {
+    out = out.split(`{${k}}`).join(v);
+  }
+  return out.trim();
+}
 
 function createInitialStore(): StoreData {
   const planStartId = "plan_start";
@@ -183,7 +246,7 @@ function createInitialStore(): StoreData {
         status: "active",
         subscriptionEndsAt: new Date(Date.now() + 26 * DAY).toISOString(),
         createdAt: new Date(Date.now() - 45 * DAY).toISOString(),
-        settings: { faceId: { enabled: true, threshold: 0.5, requireBlink: true } },
+        settings: { faceId: { enabled: true, threshold: 0.5, requireBlink: true }, sms: defaultSmsSettings() },
       },
       {
         _id: centerBuxoroId,
@@ -196,7 +259,7 @@ function createInitialStore(): StoreData {
         status: "trial",
         trialEndsAt: new Date(Date.now() + 5 * DAY).toISOString(),
         createdAt: new Date(Date.now() - 9 * DAY).toISOString(),
-        settings: { faceId: { enabled: false, threshold: 0.5, requireBlink: true } },
+        settings: { faceId: { enabled: false, threshold: 0.5, requireBlink: true }, sms: defaultSmsSettings() },
       },
       {
         _id: centerSamId,
@@ -209,7 +272,7 @@ function createInitialStore(): StoreData {
         status: "active",
         subscriptionEndsAt: new Date(Date.now() + 4 * DAY).toISOString(),
         createdAt: new Date(Date.now() - 62 * DAY).toISOString(),
-        settings: { faceId: { enabled: true, threshold: 0.5, requireBlink: true } },
+        settings: { faceId: { enabled: true, threshold: 0.5, requireBlink: true }, sms: defaultSmsSettings() },
       },
     ],
     users: [
@@ -265,13 +328,64 @@ function createInitialStore(): StoreData {
       supportTelegram: "@lazizshavkatov712",
       trialDays: 14,
     },
+    smsLogs: [
+      {
+        _id: uid(),
+        centerId: centerDemoId,
+        studentId: sIds[3],
+        studentName: "Zilola Qodirova",
+        phone: "+998 93 504 00 04",
+        groupId: g1Id,
+        groupName: "Ingliz tili B1",
+        dateKey: todayStr(),
+        trigger: "attendance",
+        message: `Hurmatli ota-ona, Zilola Qodirova bugun (${todayStr()}) «Ingliz tili B1» darsiga kelmadi. — Nur ziyo (demo)`,
+        status: "queued",
+        createdAt: new Date(Date.now() - 3600000 * 3).toISOString(),
+      },
+      {
+        _id: uid(),
+        centerId: centerDemoId,
+        studentId: sIds[0],
+        studentName: "Aziz Rahimov",
+        phone: "+998 90 501 00 01",
+        groupId: g1Id,
+        groupName: "Ingliz tili B1",
+        trigger: "payment",
+        message: `Nur ziyo (demo): Aziz Rahimov uchun 850 000 so'm to'lov (${curMonth}) qabul qilindi. Rahmat!`,
+        status: "queued",
+        createdAt: new Date(Date.now() - 4 * DAY).toISOString(),
+      },
+    ],
+    studentScores: [
+      { _id: uid(), centerId: centerDemoId, studentId: sIds[0], groupId: g1Id, title: "Unit 4 Grammar Test", score: 94, maxScore: 100, date: new Date(Date.now() - 5 * DAY).toISOString().slice(0, 10), note: "A'lo natija", createdAt: new Date(Date.now() - 5 * DAY).toISOString() },
+      { _id: uid(), centerId: centerDemoId, studentId: sIds[0], groupId: g1Id, title: "Speaking Practice", score: 90, maxScore: 100, date: new Date(Date.now() - 2 * DAY).toISOString().slice(0, 10), createdAt: new Date(Date.now() - 2 * DAY).toISOString() },
+      { _id: uid(), centerId: centerDemoId, studentId: sIds[1], groupId: g1Id, title: "Unit 4 Grammar Test", score: 88, maxScore: 100, date: new Date(Date.now() - 5 * DAY).toISOString().slice(0, 10), createdAt: new Date(Date.now() - 5 * DAY).toISOString() },
+      { _id: uid(), centerId: centerDemoId, studentId: sIds[1], groupId: g3Id, title: "IELTS Reading Mock", score: 86, maxScore: 100, date: new Date(Date.now() - 1 * DAY).toISOString().slice(0, 10), createdAt: new Date(Date.now() - 1 * DAY).toISOString() },
+      { _id: uid(), centerId: centerDemoId, studentId: sIds[2], groupId: g2Id, title: "React Hooks Loyihasi", score: 92, maxScore: 100, date: new Date(Date.now() - 4 * DAY).toISOString().slice(0, 10), note: "Toza kod", createdAt: new Date(Date.now() - 4 * DAY).toISOString() },
+      { _id: uid(), centerId: centerDemoId, studentId: sIds[2], groupId: g1Id, title: "Unit 4 Grammar Test", score: 78, maxScore: 100, date: new Date(Date.now() - 5 * DAY).toISOString().slice(0, 10), createdAt: new Date(Date.now() - 5 * DAY).toISOString() },
+      { _id: uid(), centerId: centerDemoId, studentId: sIds[4], groupId: g2Id, title: "React Hooks Loyihasi", score: 84, maxScore: 100, date: new Date(Date.now() - 4 * DAY).toISOString().slice(0, 10), createdAt: new Date(Date.now() - 4 * DAY).toISOString() },
+      { _id: uid(), centerId: centerDemoId, studentId: sIds[4], groupId: g3Id, title: "IELTS Reading Mock", score: 76, maxScore: 100, date: new Date(Date.now() - 1 * DAY).toISOString().slice(0, 10), createdAt: new Date(Date.now() - 1 * DAY).toISOString() },
+      { _id: uid(), centerId: centerDemoId, studentId: sIds[3], groupId: g1Id, title: "Unit 4 Grammar Test", score: 71, maxScore: 100, date: new Date(Date.now() - 5 * DAY).toISOString().slice(0, 10), createdAt: new Date(Date.now() - 5 * DAY).toISOString() },
+    ],
   };
 }
 
 function loadStore(): StoreData {
   try {
     const raw = localStorage.getItem(STORE_KEY);
-    if (raw) return JSON.parse(raw) as StoreData;
+    if (raw) {
+      const parsed = JSON.parse(raw) as StoreData;
+      if (!Array.isArray(parsed.smsLogs)) parsed.smsLogs = [];
+      if (!Array.isArray(parsed.studentScores)) parsed.studentScores = [];
+      if (Array.isArray(parsed.centers)) {
+        for (const c of parsed.centers) {
+          c.settings ||= { faceId: { enabled: true, threshold: 0.5, requireBlink: true } };
+          if (!c.settings.sms) c.settings.sms = defaultSmsSettings();
+        }
+      }
+      return parsed;
+    }
   } catch {
     // Fallback to initial seed
   }
@@ -282,6 +396,24 @@ function loadStore(): StoreData {
 
 function saveStore(s: StoreData) {
   localStorage.setItem(STORE_KEY, JSON.stringify(s));
+}
+
+export function exportLocalStoreJson(): string {
+  return JSON.stringify(loadStore(), null, 2);
+}
+
+export function importLocalStoreJson(raw: string): void {
+  const parsed = JSON.parse(raw) as Partial<StoreData>;
+  if (!parsed || !Array.isArray(parsed.users) || !Array.isArray(parsed.centers)) {
+    throw new Error("Fayl formati noto'g'ri");
+  }
+  const base = createInitialStore();
+  const merged: StoreData = {
+    ...base,
+    ...parsed,
+    globalSettings: { ...base.globalSettings, ...(parsed.globalSettings || {}) },
+  };
+  saveStore(merged);
 }
 
 function encodeToken(payload: { sub: string; imp?: string }) {
@@ -616,7 +748,7 @@ export async function handleLocalApi<T>(
         status: "trial" as const,
         trialEndsAt: new Date(Date.now() + days * DAY).toISOString(),
         createdAt: new Date().toISOString(),
-        settings: { faceId: { enabled: true, threshold: 0.5, requireBlink: true } },
+        settings: { faceId: { enabled: true, threshold: 0.5, requireBlink: true }, sms: defaultSmsSettings() },
       };
       store.centers.unshift(newCenter);
       store.users.push({
@@ -919,15 +1051,42 @@ export async function handleLocalApi<T>(
   if (method === "GET" && pathname === "/students") {
     const q = (qs.get("q") || "").toLowerCase();
     const status = qs.get("status") || "";
+    const month = monthStr();
     const allowedIds =
       ctx.role === "teacher"
         ? new Set(store.groups.filter((g) => g.centerId === cid && g.teacherId === ctx.user._id).flatMap((g) => g.students))
         : null;
+    const activeCenterGroups = store.groups.filter((g) => g.centerId === cid && g.status === "active");
     const items = store.students
       .filter((s) => s.centerId === cid)
       .filter((s) => !allowedIds || allowedIds.has(s._id))
       .filter((s) => (!status || s.status === status) && (!q || [s.fullName, s.phone, s.parentPhone].some((v) => v?.toLowerCase().includes(q))))
-      .map(({ faceDescriptor: _f, ...rest }) => rest);
+      .map(({ faceDescriptor: _f, ...rest }) => {
+        const studentGroups = activeCenterGroups.filter((g) => g.students.includes(rest._id));
+        const groupDebts = studentGroups.map((g) => {
+          const paid = store.payments
+            .filter((p) => p.centerId === cid && p.studentId === rest._id && p.groupId === g._id && p.month === month)
+            .reduce((sum, p) => sum + p.amount, 0);
+          const owed = rest.status === "active" ? Math.max(0, (g.monthlyPrice || 0) - paid) : 0;
+          return {
+            groupId: g._id,
+            groupName: g.name,
+            monthlyPrice: g.monthlyPrice || 0,
+            paid,
+            owed,
+          };
+        });
+        const paidThisMonth = store.payments
+          .filter((p) => p.centerId === cid && p.studentId === rest._id && p.month === month)
+          .reduce((sum, p) => sum + p.amount, 0);
+        const owed = groupDebts.reduce((sum, g) => sum + g.owed, 0);
+        return {
+          ...rest,
+          owed,
+          paidThisMonth,
+          groupDebts,
+        };
+      });
     return { items, total: items.length } as unknown as T;
   }
 
@@ -1130,11 +1289,69 @@ export async function handleLocalApi<T>(
     return { items, total: items.length } as unknown as T;
   }
 
+  if (method === "GET" && pathname === "/payments/stats") {
+    const month = qs.get("month") || monthStr();
+    const monthPayments = store.payments.filter((p) => p.centerId === cid && p.month === month);
+    const totalCollected = monthPayments.reduce((s, p) => s + p.amount, 0);
+    const activeStudentIds = new Set(
+      store.students.filter((s) => s.centerId === cid && s.status === "active").map((s) => s._id)
+    );
+    const totalExpected = store.groups
+      .filter((g) => g.centerId === cid && g.status === "active")
+      .reduce((sum, g) => sum + (g.monthlyPrice || 0) * g.students.filter((sid) => activeStudentIds.has(sid)).length, 0);
+    const debtors = calcDebtors(store, cid, month);
+    const totalDebt = debtors.reduce((s, d) => s + d.owed, 0);
+    const debtorsCount = new Set(debtors.map((d) => d.studentId)).size;
+    const collectionRate = totalExpected > 0 ? Math.min(100, Math.round((totalCollected / totalExpected) * 100)) : 0;
+
+    const methods: Array<"cash" | "card" | "click" | "payme" | "transfer"> = ["cash", "card", "click", "payme", "transfer"];
+    const byMethod = methods.map((m) => {
+      const filtered = monthPayments.filter((p) => p.method === m);
+      return {
+        method: m,
+        amount: filtered.reduce((s, p) => s + p.amount, 0),
+        count: filtered.length,
+      };
+    });
+
+    const trendMap = new Map<string, { amount: number; count: number }>();
+    for (const p of store.payments.filter((x) => x.centerId === cid)) {
+      const cur = trendMap.get(p.month) || { amount: 0, count: 0 };
+      cur.amount += p.amount;
+      cur.count += 1;
+      trendMap.set(p.month, cur);
+    }
+    const monthlyTrend = Array.from(trendMap.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .slice(-6)
+      .map(([m, v]) => ({ month: m, amount: v.amount, count: v.count }));
+
+    return {
+      month,
+      totalCollected,
+      totalExpected,
+      totalDebt,
+      debtorsCount,
+      paymentsCount: monthPayments.length,
+      collectionRate,
+      byMethod,
+      monthlyTrend,
+    } as unknown as T;
+  }
+
   if (method === "GET" && pathname === "/payments") {
     const month = qs.get("month") || "";
     const methodFilter = qs.get("method") || "";
+    const studentId = qs.get("studentId") || "";
+    const q = (qs.get("q") || "").toLowerCase();
     const items = store.payments
-      .filter((p) => p.centerId === cid && (!month || p.month === month) && (!methodFilter || p.method === methodFilter))
+      .filter(
+        (p) =>
+          p.centerId === cid &&
+          (!month || p.month === month) &&
+          (!methodFilter || p.method === methodFilter) &&
+          (!studentId || p.studentId === studentId)
+      )
       .map((p) => {
         const s = store.students.find((x) => x._id === p.studentId);
         const g = store.groups.find((x) => x._id === p.groupId);
@@ -1143,7 +1360,14 @@ export async function handleLocalApi<T>(
           studentId: s ? { _id: s._id, fullName: s.fullName } : null,
           groupId: g ? { _id: g._id, name: g.name } : null,
         };
-      });
+      })
+      .filter(
+        (p) =>
+          !q ||
+          p.studentId?.fullName?.toLowerCase().includes(q) ||
+          p.groupId?.name?.toLowerCase().includes(q) ||
+          p.note?.toLowerCase().includes(q)
+      );
     return { items, total: items.length } as unknown as T;
   }
 
@@ -1163,8 +1387,40 @@ export async function handleLocalApi<T>(
     };
     store.payments.unshift(p);
     addAudit(store, ctx.user._id, cid, "create", "payment", p._id);
+
+    let smsSent = false;
+    const smsCfg = ctx.center.settings.sms || defaultSmsSettings();
+    if (smsCfg.enabled && smsCfg.autoOnPayment) {
+      const st = store.students.find((s) => s._id === p.studentId && s.centerId === cid);
+      const phone = st?.parentPhone || st?.phone;
+      if (st && phone) {
+        const grp = store.groups.find((g) => g._id === p.groupId);
+        const msg = renderSmsTemplate(smsCfg.paymentTemplate, {
+          center: ctx.center.name,
+          student: st.fullName,
+          group: grp?.name || "O'quv kursi",
+          amount: formatSomLocal(p.amount),
+          month: p.month,
+        });
+        store.smsLogs.unshift({
+          _id: uid(),
+          centerId: cid,
+          studentId: st._id,
+          studentName: st.fullName,
+          phone,
+          groupId: grp?._id,
+          groupName: grp?.name,
+          trigger: "payment",
+          message: msg,
+          status: "queued",
+          createdAt: new Date().toISOString(),
+        });
+        smsSent = true;
+      }
+    }
+
     saveStore(store);
-    return p as unknown as T;
+    return { ...p, smsSent } as unknown as T;
   }
 
   if (pathname.startsWith("/payments/")) {
@@ -1231,7 +1487,11 @@ export async function handleLocalApi<T>(
     if (!g) throw new ApiError("Guruh topilmadi", 404);
     if (ctx.role === "teacher" && g.teacherId !== ctx.user._id) throw new ApiError("Bu guruh sizniki emas", 403);
     if (!Array.isArray(records)) throw new ApiError("Ro'yxat noto'g'ri", 400);
+
+    const smsCfg = ctx.center.settings.sms || defaultSmsSettings();
     let saved = 0;
+    let smsSent = 0;
+
     for (const rec of records) {
       if (!g.students.includes(rec.studentId) || !["present", "late", "absent", "excused"].includes(rec.status)) continue;
       const existing = store.attendances.find((a) => a.groupId === g._id && a.studentId === rec.studentId && a.date === date);
@@ -1250,10 +1510,396 @@ export async function handleLocalApi<T>(
         });
       }
       saved += 1;
+
+      const shouldNotify =
+        smsCfg.enabled &&
+        ((rec.status === "absent" && smsCfg.autoOnAbsent) ||
+          (rec.status === "late" && smsCfg.autoOnLate));
+      if (shouldNotify) {
+        const alreadySent = store.smsLogs.some(
+          (l) =>
+            l.centerId === cid &&
+            l.studentId === rec.studentId &&
+            l.groupId === g._id &&
+            l.dateKey === date &&
+            l.trigger === "attendance"
+        );
+        if (!alreadySent) {
+          const st = store.students.find((s) => s._id === rec.studentId && s.centerId === cid);
+          const phone = st?.parentPhone || st?.phone;
+          if (st && phone) {
+            const statusLabel = rec.status === "late" ? "kech qoldi" : "kelmadi";
+            const msg = renderSmsTemplate(smsCfg.absentTemplate, {
+              center: ctx.center.name,
+              student: st.fullName,
+              group: g.name,
+              date,
+              status: statusLabel,
+            });
+            store.smsLogs.unshift({
+              _id: uid(),
+              centerId: cid,
+              studentId: st._id,
+              studentName: st.fullName,
+              phone,
+              groupId: g._id,
+              groupName: g.name,
+              dateKey: date,
+              trigger: "attendance",
+              message: msg,
+              status: "queued",
+              createdAt: new Date().toISOString(),
+            });
+            smsSent += 1;
+          }
+        }
+      }
     }
     addAudit(store, ctx.user._id, cid, "attendance", "group", g._id);
     saveStore(store);
+    return { saved, smsSent } as unknown as T;
+  }
+
+  // SMS Notifications
+  if (method === "GET" && pathname === "/sms") {
+    if (ctx.role !== "admin" && ctx.role !== "manager") throw new ApiError("Ruxsat yo'q", 403);
+    if (!ctx.center.settings.sms) ctx.center.settings.sms = defaultSmsSettings();
+    const trigger = qs.get("trigger") || "";
+    const q = (qs.get("q") || "").toLowerCase();
+    const logs = store.smsLogs.filter(
+      (l) =>
+        l.centerId === cid &&
+        (!trigger || l.trigger === trigger) &&
+        (!q ||
+          l.studentName.toLowerCase().includes(q) ||
+          l.phone.toLowerCase().includes(q) ||
+          l.message.toLowerCase().includes(q))
+    );
+    return {
+      settings: ctx.center.settings.sms,
+      logs,
+      gatewayConfigured: false,
+    } as unknown as T;
+  }
+
+  if (method === "PUT" && pathname === "/sms/settings") {
+    if (ctx.role !== "admin" && ctx.role !== "manager") throw new ApiError("Ruxsat yo'q", 403);
+    const cur = ctx.center.settings.sms || defaultSmsSettings();
+    ctx.center.settings.sms = {
+      enabled: body.enabled !== undefined ? !!body.enabled : cur.enabled,
+      autoOnAbsent: body.autoOnAbsent !== undefined ? !!body.autoOnAbsent : cur.autoOnAbsent,
+      autoOnLate: body.autoOnLate !== undefined ? !!body.autoOnLate : cur.autoOnLate,
+      autoOnPayment: body.autoOnPayment !== undefined ? !!body.autoOnPayment : cur.autoOnPayment,
+      absentTemplate: body.absentTemplate ? String(body.absentTemplate) : cur.absentTemplate,
+      paymentTemplate: body.paymentTemplate ? String(body.paymentTemplate) : cur.paymentTemplate,
+      debtTemplate: body.debtTemplate ? String(body.debtTemplate) : cur.debtTemplate,
+    };
+    addAudit(store, ctx.user._id, cid, "update", "sms_settings", cid);
+    saveStore(store);
+    return ctx.center.settings.sms as unknown as T;
+  }
+
+  if (method === "POST" && pathname === "/sms/send") {
+    if (ctx.role !== "admin" && ctx.role !== "manager") throw new ApiError("Ruxsat yo'q", 403);
+    const messageRaw = String(body.message || "").trim();
+    if (!messageRaw) throw new ApiError("Xabar matni kiritilishi shart", 400);
+
+    const targetType = String(body.targetType || "student");
+    const recipients: Array<{ studentId?: string; studentName: string; phone: string; groupName?: string }> = [];
+
+    if (targetType === "group" && body.groupId) {
+      const grp = store.groups.find((g) => g._id === String(body.groupId) && g.centerId === cid);
+      if (!grp) throw new ApiError("Guruh topilmadi", 404);
+      for (const sid of grp.students) {
+        const st = store.students.find((s) => s._id === sid && s.centerId === cid && s.status === "active");
+        const phone = st?.parentPhone || st?.phone;
+        if (st && phone) {
+          recipients.push({ studentId: st._id, studentName: st.fullName, phone, groupName: grp.name });
+        }
+      }
+    } else if (targetType === "custom" && body.phone) {
+      recipients.push({
+        studentName: String(body.recipientName || "Qabul qiluvchi"),
+        phone: String(body.phone).trim(),
+      });
+    } else if (body.studentId) {
+      const st = store.students.find((s) => s._id === String(body.studentId) && s.centerId === cid);
+      const phone = st?.parentPhone || st?.phone;
+      if (!st || !phone) throw new ApiError("O'quvchi telefon raqami topilmadi", 400);
+      recipients.push({ studentId: st._id, studentName: st.fullName, phone });
+    }
+
+    if (recipients.length === 0) {
+      throw new ApiError("Telefon raqami mavjud qabul qiluvchilar topilmadi", 400);
+    }
+
+    const sentItems = recipients.map((r) => {
+      const msg = renderSmsTemplate(messageRaw, {
+        center: ctx.center!.name,
+        student: r.studentName,
+        group: r.groupName || "",
+        date: todayStr(),
+      });
+      const doc = {
+        _id: uid(),
+        centerId: cid,
+        studentId: r.studentId,
+        studentName: r.studentName,
+        phone: r.phone,
+        groupName: r.groupName,
+        trigger: "manual" as const,
+        message: msg,
+        status: "queued" as const,
+        createdAt: new Date().toISOString(),
+      };
+      store.smsLogs.unshift(doc);
+      return doc;
+    });
+    addAudit(store, ctx.user._id, cid, "send", "sms");
+    saveStore(store);
+    return { count: sentItems.length, items: sentItems } as unknown as T;
+  }
+
+  if (method === "POST" && pathname === "/sms/remind-debtors") {
+    if (ctx.role !== "admin" && ctx.role !== "manager") throw new ApiError("Ruxsat yo'q", 403);
+    const smsCfg = ctx.center.settings.sms || defaultSmsSettings();
+    const debtors = calcDebtors(store, cid, monthStr());
+    if (debtors.length === 0) return { count: 0 } as unknown as T;
+    let count = 0;
+    for (const d of debtors) {
+      const phone = d.parentPhone || d.phone;
+      if (!phone) continue;
+      const msg = renderSmsTemplate(smsCfg.debtTemplate, {
+        center: ctx.center.name,
+        student: d.fullName,
+        group: d.groupName,
+        debt: formatSomLocal(d.owed),
+        date: todayStr(),
+      });
+      store.smsLogs.unshift({
+        _id: uid(),
+        centerId: cid,
+        studentId: d.studentId,
+        studentName: d.fullName,
+        phone,
+        groupId: d.groupId,
+        groupName: d.groupName,
+        trigger: "debt",
+        message: msg,
+        status: "queued",
+        createdAt: new Date().toISOString(),
+      });
+      count += 1;
+    }
+    addAudit(store, ctx.user._id, cid, "remind_debtors", "sms");
+    saveStore(store);
+    return { count } as unknown as T;
+  }
+
+  if (method === "DELETE" && pathname.startsWith("/sms/")) {
+    if (ctx.role !== "admin" && ctx.role !== "manager") throw new ApiError("Ruxsat yo'q", 403);
+    const id = pathname.split("/").pop()!;
+    const idx = store.smsLogs.findIndex((l) => l._id === id && l.centerId === cid);
+    if (idx === -1) throw new ApiError("Topilmadi", 404);
+    store.smsLogs.splice(idx, 1);
+    saveStore(store);
+    return { ok: true } as unknown as T;
+  }
+
+  // Student Rating & Scores
+  if (method === "GET" && pathname === "/rating") {
+    const groupIdFilter = qs.get("groupId") || "";
+    const q = (qs.get("q") || "").toLowerCase();
+    const sortKey = qs.get("sort") || "rating";
+
+    const centerGroups = store.groups.filter(
+      (g) =>
+        g.centerId === cid &&
+        g.status === "active" &&
+        (ctx.role !== "teacher" || g.teacherId === ctx.user._id)
+    );
+    const allowedStudentIds =
+      ctx.role === "teacher" ? new Set(centerGroups.flatMap((g) => g.students)) : null;
+
+    let cStudents = store.students.filter((s) => s.centerId === cid && s.status === "active");
+    if (allowedStudentIds) cStudents = cStudents.filter((s) => allowedStudentIds.has(s._id));
+    if (groupIdFilter) {
+      const grp = centerGroups.find((g) => g._id === groupIdFilter);
+      const gSet = new Set(grp?.students || []);
+      cStudents = cStudents.filter((s) => gSet.has(s._id));
+    }
+    if (q) {
+      cStudents = cStudents.filter((s) => s.fullName.toLowerCase().includes(q));
+    }
+
+    const rows = cStudents.map((st) => {
+      const stGroups = centerGroups.filter((g) => g.students.includes(st._id));
+      const stAtt = store.attendances.filter(
+        (a) => a.centerId === cid && a.studentId === st._id && (!groupIdFilter || a.groupId === groupIdFilter)
+      );
+      const presentCount = stAtt.filter((a) => a.status === "present").length;
+      const lateCount = stAtt.filter((a) => a.status === "late").length;
+      const absentCount = stAtt.filter((a) => a.status === "absent").length;
+      const excusedCount = stAtt.filter((a) => a.status === "excused").length;
+      const totalSessions = stAtt.length;
+      const attendancePercent =
+        totalSessions > 0
+          ? Math.round(((presentCount + lateCount * 0.7 + excusedCount * 0.5) / totalSessions) * 100)
+          : 0;
+
+      const stScores = store.studentScores
+        .filter(
+          (sc) => sc.centerId === cid && sc.studentId === st._id && (!groupIdFilter || sc.groupId === groupIdFilter)
+        )
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map((sc) => ({
+          ...sc,
+          groupName: store.groups.find((g) => g._id === sc.groupId)?.name,
+        }));
+
+      const scoresCount = stScores.length;
+      const avgScore =
+        scoresCount > 0
+          ? Math.round(
+              stScores.reduce((sum, sc) => sum + (sc.maxScore > 0 ? (sc.score / sc.maxScore) * 100 : sc.score), 0) /
+                scoresCount
+            )
+          : 0;
+
+      let rating = 0;
+      if (scoresCount > 0 && totalSessions > 0) {
+        rating = Math.round(avgScore * 0.6 + attendancePercent * 0.4);
+      } else if (scoresCount > 0) {
+        rating = avgScore;
+      } else if (totalSessions > 0) {
+        rating = attendancePercent;
+      }
+
+      const tier: "A'lochi" | "Faol" | "O'rta" | "E'tibor kerak" =
+        rating >= 85 ? "A'lochi" : rating >= 70 ? "Faol" : rating >= 50 ? "O'rta" : "E'tibor kerak";
+
+      return {
+        rank: 0,
+        studentId: st._id,
+        fullName: st.fullName,
+        phone: st.phone || st.parentPhone,
+        groupNames: stGroups.map((g) => g.name),
+        avgScore,
+        scoresCount,
+        attendancePercent,
+        presentCount,
+        lateCount,
+        absentCount,
+        totalSessions,
+        rating,
+        tier,
+        recentScores: stScores,
+      };
+    });
+
+    rows.sort((a, b) => {
+      if (sortKey === "score") return b.avgScore - a.avgScore || b.rating - a.rating;
+      if (sortKey === "attendance") return b.attendancePercent - a.attendancePercent || b.rating - a.rating;
+      return b.rating - a.rating || b.avgScore - a.avgScore || b.attendancePercent - a.attendancePercent;
+    });
+
+    rows.forEach((r, idx) => {
+      r.rank = idx + 1;
+    });
+
+    const totalStudents = rows.length;
+    const avgRating = totalStudents
+      ? Math.round(rows.reduce((s, r) => s + r.rating, 0) / totalStudents)
+      : 0;
+    const avgAttendance = totalStudents
+      ? Math.round(rows.reduce((s, r) => s + r.attendancePercent, 0) / totalStudents)
+      : 0;
+    const scoredRows = rows.filter((r) => r.scoresCount > 0);
+    const avgScore = scoredRows.length
+      ? Math.round(scoredRows.reduce((s, r) => s + r.avgScore, 0) / scoredRows.length)
+      : 0;
+
+    return {
+      items: rows,
+      summary: {
+        totalStudents,
+        avgRating,
+        avgAttendance,
+        avgScore,
+        topStudentName: rows[0]?.fullName,
+      },
+    } as unknown as T;
+  }
+
+  if (method === "POST" && pathname === "/rating/scores") {
+    const studentId = String(body.studentId || "");
+    const title = String(body.title || "").trim();
+    const score = Number(body.score);
+    const maxScore = Math.max(1, Number(body.maxScore) || 100);
+    const st = store.students.find((s) => s._id === studentId && s.centerId === cid);
+    if (!st) throw new ApiError("O'quvchi topilmadi", 404);
+    if (!title) throw new ApiError("Mavzu yoki imtihon nomini kiriting", 400);
+    if (!Number.isFinite(score) || score < 0 || score > maxScore) {
+      throw new ApiError(`Ball 0 va ${maxScore} orasida bo'lishi kerak`, 400);
+    }
+    const doc = {
+      _id: uid(),
+      centerId: cid,
+      studentId,
+      groupId: body.groupId ? String(body.groupId) : undefined,
+      title,
+      score,
+      maxScore,
+      date: String(body.date || todayStr()),
+      note: body.note ? String(body.note).trim() : undefined,
+      createdAt: new Date().toISOString(),
+    };
+    store.studentScores.unshift(doc);
+    addAudit(store, ctx.user._id, cid, "create", "student_score", doc._id);
+    saveStore(store);
+    return doc as unknown as T;
+  }
+
+  if (method === "POST" && pathname === "/rating/scores/bulk") {
+    const groupId = String(body.groupId || "");
+    const title = String(body.title || "").trim();
+    const maxScore = Math.max(1, Number(body.maxScore) || 100);
+    const date = String(body.date || todayStr());
+    const items = Array.isArray(body.items) ? (body.items as Array<{ studentId?: string; score?: number | string; note?: string }>) : [];
+    if (!title) throw new ApiError("Baholash nomini kiriting", 400);
+    const grp = store.groups.find((g) => g._id === groupId && g.centerId === cid);
+    if (!grp) throw new ApiError("Guruh topilmadi", 404);
+    if (ctx.role === "teacher" && grp.teacherId !== ctx.user._id) throw new ApiError("Bu guruh sizniki emas", 403);
+    let saved = 0;
+    for (const item of items) {
+      const val = Number(item.score);
+      if (!item.studentId || !Number.isFinite(val) || val < 0 || val > maxScore) continue;
+      store.studentScores.unshift({
+        _id: uid(),
+        centerId: cid,
+        studentId: String(item.studentId),
+        groupId: grp._id,
+        title,
+        score: val,
+        maxScore,
+        date,
+        note: item.note ? String(item.note).trim() : undefined,
+        createdAt: new Date().toISOString(),
+      });
+      saved += 1;
+    }
+    addAudit(store, ctx.user._id, cid, "bulk_score", "group", grp._id);
+    saveStore(store);
     return { saved } as unknown as T;
+  }
+
+  if (method === "DELETE" && pathname.startsWith("/rating/scores/")) {
+    const id = pathname.split("/").pop()!;
+    const idx = store.studentScores.findIndex((s) => s._id === id && s.centerId === cid);
+    if (idx === -1) throw new ApiError("Topilmadi", 404);
+    store.studentScores.splice(idx, 1);
+    saveStore(store);
+    return { ok: true } as unknown as T;
   }
 
   // Center Settings
@@ -1283,18 +1929,4 @@ export async function handleLocalApi<T>(
   }
 
   throw new ApiError("Topilmadi", 404);
-}
-
-
-export function exportLocalStoreJson(): string {
-  const raw = localStorage.getItem("edumanager_store_v1");
-  return raw ?? "{}";
-}
-
-export function importLocalStoreJson(jsonText: string): void {
-  const parsed = JSON.parse(jsonText);
-  if (!parsed || typeof parsed !== "object") {
-    throw new Error("Noto'g'ri JSON fayl formati");
-  }
-  localStorage.setItem("edumanager_store_v1", JSON.stringify(parsed));
 }

@@ -30,7 +30,6 @@ interface StoreData {
       faceId: {
         enabled: boolean;
         threshold: number;
-        requireBlink: boolean;
       };
       sms?: {
         enabled: boolean;
@@ -253,7 +252,7 @@ function createInitialStore(): StoreData {
         status: "active",
         subscriptionEndsAt: new Date(Date.now() + 26 * DAY).toISOString(),
         createdAt: new Date(Date.now() - 45 * DAY).toISOString(),
-        settings: { faceId: { enabled: true, threshold: 0.38, requireBlink: true }, sms: defaultSmsSettings() },
+        settings: { faceId: { enabled: true, threshold: 0.38 }, sms: defaultSmsSettings() },
       },
       {
         _id: centerBuxoroId,
@@ -266,7 +265,7 @@ function createInitialStore(): StoreData {
         status: "trial",
         trialEndsAt: new Date(Date.now() + 5 * DAY).toISOString(),
         createdAt: new Date(Date.now() - 9 * DAY).toISOString(),
-        settings: { faceId: { enabled: false, threshold: 0.38, requireBlink: true }, sms: defaultSmsSettings() },
+        settings: { faceId: { enabled: false, threshold: 0.38 }, sms: defaultSmsSettings() },
       },
       {
         _id: centerSamId,
@@ -279,7 +278,7 @@ function createInitialStore(): StoreData {
         status: "active",
         subscriptionEndsAt: new Date(Date.now() + 4 * DAY).toISOString(),
         createdAt: new Date(Date.now() - 62 * DAY).toISOString(),
-        settings: { faceId: { enabled: true, threshold: 0.38, requireBlink: true }, sms: defaultSmsSettings() },
+        settings: { faceId: { enabled: true, threshold: 0.38 }, sms: defaultSmsSettings() },
       },
     ],
     users: [
@@ -388,7 +387,7 @@ function loadStore(): StoreData {
       if (!Array.isArray(parsed.studentScores)) parsed.studentScores = [];
       if (Array.isArray(parsed.centers)) {
         for (const c of parsed.centers) {
-          c.settings ||= { faceId: { enabled: true, threshold: 0.38, requireBlink: true } };
+          c.settings ||= { faceId: { enabled: true, threshold: 0.38 } };
           if (!c.settings.sms) c.settings.sms = defaultSmsSettings();
         }
       }
@@ -778,7 +777,7 @@ export async function handleLocalApi<T>(
         status: "trial" as const,
         trialEndsAt: new Date(Date.now() + days * DAY).toISOString(),
         createdAt: new Date().toISOString(),
-        settings: { faceId: { enabled: true, threshold: 0.38, requireBlink: true }, sms: defaultSmsSettings() },
+        settings: { faceId: { enabled: true, threshold: 0.38 }, sms: defaultSmsSettings() },
       };
       store.centers.unshift(newCenter);
       store.users.push({
@@ -2159,11 +2158,10 @@ export async function handleLocalApi<T>(
     if (body.phone !== undefined) ctx.center.phone = String(body.phone);
     if (body.address !== undefined) ctx.center.address = String(body.address);
     if (body.city !== undefined) ctx.center.city = String(body.city);
-    const settingsObj = body.settings as { faceId?: { enabled?: boolean; requireBlink?: boolean; threshold?: number } } | undefined;
+    const settingsObj = body.settings as { faceId?: { enabled?: boolean; threshold?: number } } | undefined;
     if (settingsObj?.faceId) {
       const f = settingsObj.faceId;
       if (f.enabled !== undefined) ctx.center.settings.faceId.enabled = !!f.enabled;
-      if (f.requireBlink !== undefined) ctx.center.settings.faceId.requireBlink = !!f.requireBlink;
       if (f.threshold !== undefined) {
         const t = Number(f.threshold);
         if (!(t >= 0.25 && t <= 0.65)) throw new ApiError("Aniqlik chegarasi 0.25 va 0.65 orasida bo'lsin", 400);

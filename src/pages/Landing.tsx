@@ -39,7 +39,7 @@ const PLANS = [
     price: "499 000 so'm",
     cadence: "oyiga",
     limit: "1 000 tagacha faol o'quvchi",
-    faceId: "Face ID + jonli ko'z qisish tekshiruvi kiritilgan",
+    faceId: "Face ID avtomatik kamera davomati kiritilgan",
     features: [
       "Kamera orqali avtomatik davomat",
       "AES-256-GCM shifrlangan yuz shablonlari",
@@ -388,13 +388,12 @@ export default function Landing() {
               Face ID texnologiyasi
             </div>
             <h2 className="mt-2 text-2xl font-bold tracking-tight text-white sm:text-3xl">
-              Rasm saqlamasdan, jonli ko'z qisish tekshiruvi bilan davomat
+              Rasm saqlamasdan, tezkor va aniq yuz orqali davomat
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-slate-300">
               O'quvchi ro'yxatga olinganda kameradan 3 ta namuna olinib o'rtacha vektor hisoblanadi
-              va serverda shifrlanadi. Davomat paytida rasm yoki video
-              orqali aldashni oldini olish uchun Eye Aspect Ratio (EAR) asosida ko'z qisish
-              tekshiruvi ishlaydi.
+              va serverda shifrlanadi. Davomat paytida SSD MobileNet v1 modeli ketma-ket 3 kadr
+              asosida o'quvchini darhol va xatosiz taniydi.
             </p>
           </motion.div>
 
@@ -409,7 +408,7 @@ export default function Landing() {
                 "Biometrik rozilik tasdiqlanmaguncha yuz ma'lumoti bazaga yozilmaydi.",
               ],
               [
-                "0.30 – 0.80 chegara",
+                "0.28 – 0.55 chegara",
                 "Har bir markaz aniqlik chegarasini o'z yorug'lik sharoitiga moslab sozlay oladi.",
               ],
               [

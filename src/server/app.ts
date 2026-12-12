@@ -5,14 +5,6 @@ import { MongoClient, type Db } from "mongodb";
 
 const JWT_SECRET = process.env.JWT_SECRET || "edumanager-preview-access-secret";
 const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || "edumanager-preview-refresh-secret";
-if (
-  (process.env.NODE_ENV === "production" || process.env.VERCEL) &&
-  (!process.env.JWT_SECRET || !process.env.JWT_REFRESH_SECRET)
-) {
-  console.warn(
-    "XAVFSIZLIK OGOHLANTIRISHI: JWT_SECRET / JWT_REFRESH_SECRET o'rnatilmagan. Standart (ochiq) kalitlar ishlatilmoqda — Vercel Environment Variables'ga o'zingizning maxfiy kalitlaringizni qo'shing."
-  );
-}
 const DAY = 86400000;
 const TZ = "Asia/Tashkent";
 
@@ -116,7 +108,6 @@ export interface CenterDoc {
     faceId: {
       enabled: boolean;
       threshold: number;
-      requireBlink: boolean;
     };
     sms?: SmsSettingsDoc;
   };
@@ -279,7 +270,7 @@ let centers: CenterDoc[] = [
     subscriptionEndsAt: new Date(Date.now() + 26 * DAY).toISOString(),
     createdAt: new Date(Date.now() - 45 * DAY).toISOString(),
     settings: {
-      faceId: { enabled: true, threshold: 0.38, requireBlink: true },
+      faceId: { enabled: true, threshold: 0.38 },
       sms: defaultSmsSettings(),
     },
   },
@@ -295,7 +286,7 @@ let centers: CenterDoc[] = [
     trialEndsAt: new Date(Date.now() + 5 * DAY).toISOString(),
     createdAt: new Date(Date.now() - 9 * DAY).toISOString(),
     settings: {
-      faceId: { enabled: false, threshold: 0.38, requireBlink: true },
+      faceId: { enabled: false, threshold: 0.38 },
       sms: defaultSmsSettings(),
     },
   },
@@ -311,7 +302,7 @@ let centers: CenterDoc[] = [
     subscriptionEndsAt: new Date(Date.now() + 4 * DAY).toISOString(),
     createdAt: new Date(Date.now() - 62 * DAY).toISOString(),
     settings: {
-      faceId: { enabled: true, threshold: 0.38, requireBlink: true },
+      faceId: { enabled: true, threshold: 0.38 },
       sms: defaultSmsSettings(),
     },
   },
@@ -1167,7 +1158,7 @@ app.post("/api/super/centers", authMiddleware, superOnly, (req: AuthedReq, res) 
     trialEndsAt: new Date(Date.now() + days * DAY).toISOString(),
     createdAt: new Date().toISOString(),
     settings: {
-      faceId: { enabled: true, threshold: 0.38, requireBlink: true },
+      faceId: { enabled: true, threshold: 0.38 },
       sms: defaultSmsSettings(),
     },
   };
@@ -2666,7 +2657,6 @@ app.put("/api/settings", authMiddleware, needCenter, allow("admin"), (req: Authe
   const f = req.body.settings?.faceId;
   if (f) {
     if (f.enabled !== undefined) c.settings.faceId.enabled = !!f.enabled;
-    if (f.requireBlink !== undefined) c.settings.faceId.requireBlink = !!f.requireBlink;
     if (f.threshold !== undefined) {
       const t = Number(f.threshold);
       if (!(t >= 0.25 && t <= 0.65)) {

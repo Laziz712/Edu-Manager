@@ -32,13 +32,6 @@ export const loadModels = async () => {
   return loadingPromise;
 };
 
-const dist = (a: { x: number; y: number }, b: { x: number; y: number }) =>
-  Math.hypot(a.x - b.x, a.y - b.y);
-
-// Eye Aspect Ratio (ko'z yumilganda qiymat keskin kamayadi)
-export const ear = (e: Array<{ x: number; y: number }>) =>
-  (dist(e[1], e[5]) + dist(e[2], e[4])) / (2 * dist(e[0], e[3]));
-
 // SsdMobilenetv1 yuz chegarasi va yo'nalishini TinyFaceDetector'dan ancha aniqroq ajratadi
 // — bu yaqin qarindoshlar (aka-uka) orasidagi xato mosliklarni keskin kamaytiradi.
 export const detOptions = () =>
@@ -66,37 +59,72 @@ export function euclideanDistance(a: ArrayLike<number>, b: ArrayLike<number>): n
 
 export { faceapi };
 
-export async function startCamera(
-  video: HTMLVideoElement,
-  facingMode: FacingMode = "user"
-): Promise<MediaStream> {
+export async function acquireCameraStream(facingMode: FacingMode = "user"): Promise<MediaStream> {
+  if (
+    !window.isSecureContext &&
+    window.location.hostname !== "localhost" &&
+    window.location.hostname !== "127.0.0.1"
+  ) {
+    throw new Error("Kamera faqat HTTPS xavfsiz ulanishda ishlaydi.");
+  }
   if (!navigator.mediaDevices?.getUserMedia) {
-    throw new Error("Brauzeringiz kamera API'sini qo'llab-quvvatlamaydi");
+    throw new Error("Brauzeringiz kamera API'sini qo'llab-quvvatlamaydi.");
   }
 
-  let stream: MediaStream;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: { exact: facingMode },
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-      },
-      audio: false,
-    });
-  } catch {
-    // Fallback if exact facingMode isn't supported (e.g. desktop webcam with no rear camera)
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: { ideal: facingMode },
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-      },
-      audio: false,
-    });
+  // Kompyuter va mobil kameralar bilan mos tushadigan bosqichma-bosqich cheklovlar
+  const attempts: MediaStreamConstraints[] =
+    facingMode === "environment"
+      ? [
+          {
+            video: { facingMode: { exact: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false,
+          },
+          { video: { facingMode: { ideal: "environment" } }, audio: false },
+          { video: true, audio: false },
+        ]
+      : [
+          { video: { facingMode: { ideal: "user" }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+          { video: true, audio: false },
+        ];
+
+  let lastErr: unknown = null;
+  for (const constraints of attempts) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (err) {
+      lastErr = err;
+      const name = err instanceof DOMException ? err.name : "";
+      if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
+        break;
+      }
+    }
   }
 
-  video.srcObject = stream;
+  const name = lastErr instanceof DOMException ? lastErr.name : "";
+  if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
+    throw new Error(
+      "Kameraga ruxsat berilmadi. Brauzer manzil satridagi qulf yoki kamera belgisini bosib «Ruxsat berish» (Allow) ni yoqing."
+    );
+  }
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    throw new Error("Kompyuterda kamera qurilmasi topilmadi.");
+  }
+  if (name === "NotReadableError" || name === "TrackStartError") {
+    throw new Error("Kamera boshqa dastur (Zoom, Telegram yoki boshqa oyna) tomonidan band qilingan.");
+  }
+  throw new Error("Kamerani ochib bo'lmadi. Ruxsat va kamera ulanishini tekshiring.");
+}
+
+export async function attachStreamToVideo(
+  video: HTMLVideoElement,
+  mediaStream: MediaStream
+): Promise<MediaStream> {
+  video.muted = true;
+  video.playsInline = true;
+  video.setAttribute("muted", "");
+  video.setAttribute("playsinline", "");
+  video.srcObject = mediaStream;
+
   await new Promise<void>((resolve) => {
     if (video.readyState >= 2 && video.videoWidth > 0) {
       resolve();
@@ -109,9 +137,19 @@ export async function startCamera(
     };
     video.addEventListener("loadeddata", onReady);
     video.addEventListener("canplay", onReady);
+    setTimeout(resolve, 1500);
   });
-  await video.play();
-  return stream;
+
+  await video.play().catch(() => {});
+  return mediaStream;
+}
+
+export async function startCamera(
+  video: HTMLVideoElement,
+  facingMode: FacingMode = "user"
+): Promise<MediaStream> {
+  const mediaStream = await acquireCameraStream(facingMode);
+  return attachStreamToVideo(video, mediaStream);
 }
 
 export const stopCamera = (stream?: MediaStream | null) => {

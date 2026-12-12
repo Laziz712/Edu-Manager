@@ -49,7 +49,6 @@ export interface Center {
     faceId?: {
       enabled: boolean;
       threshold: number;
-      requireBlink: boolean;
     };
   };
 }
@@ -169,7 +168,6 @@ export interface AttendanceFacesResponse {
   settings: {
     enabled: boolean;
     threshold: number;
-    requireBlink: boolean;
   };
   students: Array<{
     _id: string;

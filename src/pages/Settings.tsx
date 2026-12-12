@@ -35,8 +35,8 @@ export default function Settings() {
     return <div className="text-sm text-slate-500">Yuklanmoqda…</div>;
   }
 
-  const face = c.settings?.faceId || { enabled: false, threshold: 0.38, requireBlink: true };
-  const setFace = (k: "enabled" | "threshold" | "requireBlink", v: boolean | number) =>
+  const face = c.settings?.faceId || { enabled: false, threshold: 0.38 };
+  const setFace = (k: "enabled" | "threshold", v: boolean | number) =>
     setC({ ...c, settings: { ...c.settings, faceId: { ...face, [k]: v } } });
 
   const save = async (e: FormEvent) => {
@@ -167,16 +167,6 @@ export default function Settings() {
                 className="h-4 w-4 rounded border-slate-300 accent-[#0a1330]"
               />
               <span>Yuz bilan davomatni yoqish</span>
-            </label>
-
-            <label className="flex items-center gap-2.5 text-sm text-[#0a1330] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={!!face.requireBlink}
-                onChange={(e) => setFace("requireBlink", e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 accent-[#0a1330]"
-              />
-              <span>Ko'z qisishni talab qilish (jonli yuz tekshiruvi)</span>
             </label>
 
             <label className="block pt-1">

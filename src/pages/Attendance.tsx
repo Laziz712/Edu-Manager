@@ -2,14 +2,14 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "reac
 import { AlertTriangle, Camera, CameraOff, Check, CheckCircle2, RefreshCw, Save, Upload } from "lucide-react";
 import { api } from "../lib/api";
 import {
+  acquireCameraStream,
+  attachStreamToVideo,
   detOptions,
   detectAllFromFile,
-  ear,
   euclideanDistance,
   faceapi,
   l2Normalize,
   loadModels,
-  startCamera,
   stopCamera,
   type FacingMode,
 } from "../lib/face";
@@ -54,7 +54,6 @@ export default function Attendance() {
   const [info, setInfo] = useState<AttendanceFacesResponse | null>(null);
   const [status, setStatus] = useState<Record<string, AttendanceStatus>>({});
   const [method, setMethod] = useState<Record<string, "face" | "manual">>({});
-  const [pending, setPending] = useState<Record<string, boolean>>({});
   const [facing, setFacing] = useState<FacingMode>("user");
   const [banner, setBanner] = useState<RecognitionBanner | null>(null);
   const [liveHint, setLiveHint] = useState("");
@@ -69,7 +68,6 @@ export default function Attendance() {
   const stream = useRef<MediaStream | null>(null);
   const enrolledRef = useRef<EnrolledDescriptor[]>([]);
   const streakRef = useRef<{ id: string; count: number }>({ id: "", count: 0 });
-  const blink = useRef<Record<string, { closed: boolean; ok: boolean }>>({});
   const busy = useRef(false);
   const infoRef = useRef<AttendanceFacesResponse | null>(null);
 
@@ -101,9 +99,7 @@ export default function Attendance() {
     setInfo(null);
     setStatus({});
     setMethod({});
-    setPending({});
     setBanner(null);
-    blink.current = {};
     streakRef.current = { id: "", count: 0 };
     if (!gid) return;
 
@@ -187,7 +183,6 @@ export default function Attendance() {
 
       const enrolled = enrolledRef.current;
       const threshold = infoRef.current.settings.threshold ?? 0.38;
-      const needBlink = infoRef.current.settings.requireBlink;
 
       for (const d of dets) {
         const box = d.detection.box;
@@ -224,33 +219,18 @@ export default function Attendance() {
           continue;
         }
 
-        const st = (blink.current[student.id] ||= { closed: false, ok: !needBlink });
-        const e = (ear(d.landmarks.getLeftEye()) + ear(d.landmarks.getRightEye())) / 2;
-        if (e < 0.25) st.closed = true;
-        else if (st.closed && e > 0.265) st.ok = true;
-
-        if (st.ok) {
-          setStatus((s) =>
-            s[student.id] === "present" || s[student.id] === "late" ? s : { ...s, [student.id]: "present" }
-          );
-          setMethod((m) => ({ ...m, [student.id]: "face" }));
-          setLiveHint(`KELDI: ${student.fullName} (${confidence}%)`);
-          setBanner({
-            type: "success",
-            name: student.fullName,
-            confidence,
-            message: "KELDI — Face ID tasdiqlandi",
-            time: new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
-          });
-          setPending((p) => {
-            if (!p[student.id]) return p;
-            const { [student.id]: _, ...rest } = p;
-            return rest;
-          });
-        } else {
-          setPending((p) => (p[student.id] ? p : { ...p, [student.id]: true }));
-          setLiveHint(`Aniqlandi: ${student.fullName} — ko'zingizni qisib oching`);
-        }
+        setStatus((s) =>
+          s[student.id] === "present" || s[student.id] === "late" ? s : { ...s, [student.id]: "present" }
+        );
+        setMethod((m) => ({ ...m, [student.id]: "face" }));
+        setLiveHint(`KELDI: ${student.fullName} (${confidence}%)`);
+        setBanner({
+          type: "success",
+          name: student.fullName,
+          confidence,
+          message: "KELDI — Face ID tasdiqlandi",
+          time: new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+        });
       }
     } catch {
       // Skip transient detection frame errors
@@ -288,19 +268,27 @@ export default function Attendance() {
     }
     streakRef.current = { id: "", count: 0 };
 
-    setMsg({ t: "Face ID modellari yuklanmoqda…", err: false });
+    setMsg({ t: "Kamera ochilmoqda…", err: false });
     setRunning(true);
     try {
+      // Muhim: brauzer bosish harakatini yo'qotmasligi uchun kamerani modellardan OLDIN so'raymiz
+      const media = await acquireCameraStream(mode);
+      stream.current = media;
+      await attachStreamToVideo(video.current, media);
+      setLiveHint("Face ID modellari tayyorlanmoqda…");
       await loadModels();
       enrolledRef.current = enrolled;
-      stream.current = await startCamera(video.current, mode);
       runningRef.current = true;
+      setLiveHint("");
       setMsg({ t: "", err: false });
       scheduleLoop();
-    } catch {
+    } catch (err) {
       stop();
       setMsg({
-        t: "Kamerani ochib bo'lmadi. Ruxsat bering yoki boshqa kameraga o'ting.",
+        t:
+          err instanceof Error
+            ? err.message
+            : "Kamerani ochib bo'lmadi. Ruxsat bering yoki «Rasm orqali belgilash» tugmasidan foydalaning.",
         err: true,
       });
     }
@@ -467,10 +455,8 @@ export default function Attendance() {
                 <div>
                   <h2 className="text-base font-semibold text-[#0a1330]">Face ID kamera</h2>
                   <p className="text-xs text-slate-500">
-                    {info.settings.requireBlink
-                      ? "Jonli tekshiruv yoqilgan · aniqlanganda ko'zingizni qisib oching"
-                      : "Kameraga qaralganda avtomatik belgilanadi"}{" "}
-                    · Kamera: {facing === "user" ? "Old" : "Orqa"}
+                    Kameraga qaralganda avtomatik belgilanadi · Kamera:{" "}
+                    {facing === "user" ? "Old" : "Orqa"}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -580,10 +566,7 @@ export default function Attendance() {
                 />
                 <div className="pointer-events-none absolute left-1/2 top-1/2 h-[70%] w-[42%] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-dashed border-white/80" />
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0a1330]/95 via-[#0a1330]/65 to-transparent px-5 py-4 text-center text-sm sm:text-base font-semibold text-white">
-                  {liveHint ||
-                    (info.settings.requireBlink
-                      ? "Kameraga qarab, ko'zingizni qisib oching"
-                      : "Kameraga qarang")}
+                  {liveHint || "Kameraga qarang"}
                 </div>
               </div>
             </div>
@@ -609,7 +592,6 @@ export default function Attendance() {
               <div className="divide-y divide-slate-100">
                 {info.students.map((s) => {
                   const st = status[s._id];
-                  const isPendingBlink = pending[s._id] && st !== "present" && st !== "late";
                   return (
                     <div
                       key={s._id}
@@ -637,11 +619,6 @@ export default function Attendance() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2.5">
-                        {isPendingBlink && (
-                          <span className="text-xs font-semibold text-amber-700">
-                            Ko'z qising
-                          </span>
-                        )}
                         <span
                           className={`min-w-[84px] text-right text-xs font-semibold ${
                             st ? TEXT_COLOR[st] : "text-slate-400"

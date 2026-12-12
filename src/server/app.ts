@@ -5,6 +5,14 @@ import { MongoClient, type Db } from "mongodb";
 
 const JWT_SECRET = process.env.JWT_SECRET || "edumanager-preview-access-secret";
 const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || "edumanager-preview-refresh-secret";
+if (
+  (process.env.NODE_ENV === "production" || process.env.VERCEL) &&
+  (!process.env.JWT_SECRET || !process.env.JWT_REFRESH_SECRET)
+) {
+  console.warn(
+    "XAVFSIZLIK OGOHLANTIRISHI: JWT_SECRET / JWT_REFRESH_SECRET o'rnatilmagan. Standart (ochiq) kalitlar ishlatilmoqda — Vercel Environment Variables'ga o'zingizning maxfiy kalitlaringizni qo'shing."
+  );
+}
 const DAY = 86400000;
 const TZ = "Asia/Tashkent";
 

@@ -81,6 +81,7 @@ export default function Attendance() {
   const stream = useRef<MediaStream | null>(null);
   const enrolledRef = useRef<EnrolledDescriptor[]>([]);
   const busy = useRef(false);
+  const emptyFrames = useRef(0);
   const infoRef = useRef<AttendanceFacesResponse | null>(null);
 
   const stop = useCallback(() => {
@@ -91,6 +92,7 @@ export default function Attendance() {
     }
     stopCamera(stream.current);
     stream.current = null;
+    emptyFrames.current = 0;
     setRunning(false);
     setLiveHint("");
   }, []);
@@ -225,9 +227,13 @@ export default function Attendance() {
         .withFaceDescriptors();
 
       if (!dets.length) {
-        setLiveHint("");
+        emptyFrames.current += 1;
+        if (emptyFrames.current > 10) {
+          setLiveHint("Yuz aniqlanmayapti — yorug'roq joyda, kameraga to'g'ri qarang");
+        }
         return;
       }
+      emptyFrames.current = 0;
 
       const enrolled = enrolledRef.current;
       const threshold = infoRef.current.settings.threshold ?? 0.38;
@@ -241,7 +247,9 @@ export default function Attendance() {
 
         const res = matchDescriptor(d.descriptor, enrolled, threshold);
         if (res.matched === false) {
-          setLiveHint("Yuz tanilmadi — ro'yxatdagi o'quvchiga mos kelmadi");
+          setLiveHint(
+            `Yuz tanilmadi — mos kelmadi (masofa ${res.bestDistance.toFixed(2)}, chegara ${Math.min(threshold || 0.38, 0.42).toFixed(2)})`
+          );
           setBanner({
             type: "rejected",
             message:
@@ -271,8 +279,9 @@ export default function Attendance() {
           time: new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
         });
       }
-    } catch {
-      // Skip transient detection frame errors
+    } catch (err) {
+      console.error("Face ID tick xatosi:", err);
+      setLiveHint(`Face ID xatosi: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       busy.current = false;
     }
@@ -306,6 +315,7 @@ export default function Attendance() {
       timer.current = null;
     }
 
+    emptyFrames.current = 0;
     setMsg({ t: "Kamera ochilmoqda…", err: false });
     setLiveHint("Kamera ochilmoqda…");
     setRunning(true);

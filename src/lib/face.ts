@@ -36,8 +36,8 @@ export const loadModels = async () => {
 // — bu yaqin qarindoshlar (aka-uka) orasidagi xato mosliklarni keskin kamaytiradi.
 export const detOptions = () =>
   ssdLoaded && faceapi.nets.ssdMobilenetv1.isLoaded
-    ? new faceapi.SsdMobilenetv1Options({ minConfidence: 0.58 })
-    : new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.52 });
+    ? new faceapi.SsdMobilenetv1Options({ minConfidence: 0.50 })
+    : new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.45 });
 
 export function l2Normalize(vec: number[]): number[] {
   let norm = 0;

@@ -1,190 +1,266 @@
-import { ApiError } from "./apiError";
-import { handleLocalApi } from "./localApi";
+import * as faceapi from "@vladmandic/face-api";
 
-export { ApiError };
+// Modellar avval lokal (/face-models) dan yuklanadi, agar topilmasa CDN fallback ishlaydi
+const LOCAL_MODELS = "/face-models";
+const CDN_MODELS = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model";
 
-const get = (k: string) => localStorage.getItem(k);
+export type FacingMode = "user" | "environment";
 
-export const setTokens = (accessToken: string, refreshToken?: string | null) => {
-  localStorage.setItem("at", accessToken);
-  if (refreshToken) localStorage.setItem("rt", refreshToken);
-};
+let loadingPromise: Promise<unknown> | null = null;
+let tfReadyPromise: Promise<void> | null = null;
+let ssdLoaded = false;
 
-export const clearTokens = () => {
-  ["at", "rt", "backup"].forEach((k) => localStorage.removeItem(k));
-};
-
-interface ApiOptions {
-  method?: "GET" | "POST" | "PUT" | "DELETE";
-  body?: unknown;
-}
-
-const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) || "").replace(/\/+$/, "");
-
-const apiUrl = (path: string) => `${API_BASE}/api${path}`;
-
-const send = (path: string, opts: ApiOptions = {}) => {
-  const token = get("at");
-  return fetch(apiUrl(path), {
-    method: opts.method || "GET",
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: "Bearer " + token } : {}),
-    },
-    body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
-};
-
-let refreshing: Promise<boolean> | null = null;
-let useLocalBackend = false;
-
-export const isUsingLocalToken = () => Boolean(get("at")?.startsWith("local."));
-
-export interface ServerHealth {
-  ok: boolean;
-  database: "mongodb" | "memory" | "local";
-  error?: string;
-}
-
-export async function checkServerHealth(): Promise<ServerHealth> {
-  try {
-    const r = await fetch(apiUrl("/health"));
-    const ct = r.headers.get("content-type") || "";
-    if (!r.ok || !ct.includes("application/json")) {
-      return { ok: false, database: "local" };
-    }
-    const d = (await r.json()) as { ok?: boolean; database?: "mongodb" | "memory"; error?: string };
-    useLocalBackend = false;
-    return {
-      ok: Boolean(d.ok),
-      database: d.database || "memory",
-      error: d.error,
-    };
-  } catch {
-    return { ok: false, database: "local" };
-  }
-}
-
-async function refresh(): Promise<boolean> {
-  const rt = get("rt");
-  if (!rt) return false;
-  if (rt.startsWith("local.")) {
-    const d = await handleLocalApi<{ accessToken: string; refreshToken: string }>("/auth/refresh", {
-      method: "POST",
-      body: { refreshToken: rt },
+export async function ensureTfBackend(): Promise<void> {
+  if (!tfReadyPromise) {
+    tfReadyPromise = (async () => {
+      const tf = faceapi.tf as unknown as {
+        getBackend?: () => string | undefined;
+        setBackend?: (name: string) => Promise<boolean>;
+        ready?: () => Promise<void>;
+      };
+      if (!tf) return;
+      const current = tf.getBackend?.();
+      if (current && current !== "undefined" && current !== "wasm") {
+        await tf.ready?.();
+        return;
+      }
+      if (tf.setBackend) {
+        let ok = await tf.setBackend("webgl").catch(() => false);
+        if (ok) {
+          await tf.ready?.().catch(() => {
+            ok = false;
+          });
+        }
+        const active = tf.getBackend?.();
+        if (!ok || !active || active === "undefined" || active === "wasm") {
+          await tf.setBackend("cpu").catch(() => {});
+          await tf.ready?.();
+        }
+      } else {
+        await tf.ready?.();
+      }
+    })().catch((err) => {
+      tfReadyPromise = null;
+      throw err;
     });
-    setTokens(d.accessToken, d.refreshToken);
-    return true;
   }
+  return tfReadyPromise;
+}
+
+async function hasLocalModels(): Promise<boolean> {
   try {
-    const r = await fetch(apiUrl("/auth/refresh"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refreshToken: rt }),
+    const res = await fetch(`${LOCAL_MODELS}/ssd_mobilenetv1_model-weights_manifest.json`, {
+      method: "GET",
     });
-    const ct = r.headers.get("content-type") || "";
-    if ((!ct.includes("application/json") && (r.status === 404 || r.status === 405)) || r.status === 405) {
-      useLocalBackend = true;
-      const d = await handleLocalApi<{ accessToken: string; refreshToken: string }>("/auth/refresh", {
-        method: "POST",
-        body: { refreshToken: rt },
-      });
-      setTokens(d.accessToken, d.refreshToken);
-      return true;
-    }
-    if (!r.ok) return false;
-    const d = await r.json();
-    setTokens(d.accessToken, d.refreshToken);
-    return true;
+    if (!res.ok) return false;
+    const ct = res.headers.get("content-type") || "";
+    return ct.includes("application/json") || ct.includes("text/plain");
   } catch {
     return false;
   }
 }
 
-export async function api<T = unknown>(path: string, opts?: ApiOptions): Promise<T> {
-  const token = get("at");
-  const alwaysTryRemote =
-    path === "/auth/login" ||
-    path === "/auth/refresh" ||
-    path === "/health" ||
-    path.startsWith("/public/");
-
-  if (alwaysTryRemote) {
-    useLocalBackend = false;
-  }
-
-  // Only route to browser-local storage if the active session itself is a legacy local.* token (for non-auth routes)
-  // or if we already confirmed static-only hosting.
-  if (!alwaysTryRemote && (useLocalBackend || (token && token.startsWith("local.")))) {
-    try {
-      return await handleLocalApi<T>(path, opts);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401 && !path.startsWith("/auth/login")) {
-        clearTokens();
-        if (window.location.pathname !== "/login") {
-          window.location.href = "/login";
-        }
-      }
-      throw err;
-    }
-  }
-
-  let r: Response;
-  try {
-    r = await send(path, opts);
-  } catch {
-    useLocalBackend = true;
-    return handleLocalApi<T>(path, opts);
-  }
-
-  const ct = r.headers.get("content-type") || "";
-  const isStaticMissing =
-    (!ct.includes("application/json") && (r.status === 404 || r.status === 405 || r.status === 200)) ||
-    r.status === 405 ||
-    (r.status === 404 &&
-      (path === "/auth/login" || path === "/public/settings" || path === "/auth/me"));
-
-  if (isStaticMissing) {
-    useLocalBackend = true;
-    try {
-      return await handleLocalApi<T>(path, opts);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401 && !path.startsWith("/auth/login")) {
-        clearTokens();
-        if (window.location.pathname !== "/login") {
-          window.location.href = "/login";
-        }
-      }
-      throw err;
-    }
-  }
-
-  if (r.status === 401 && !path.startsWith("/auth/login") && get("rt")) {
-    refreshing ||= refresh().finally(() => {
-      refreshing = null;
-    });
-    if (await refreshing) {
-      r = await send(path, opts);
-    }
-  }
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    if (r.status === 401 && !path.startsWith("/auth/login")) {
-      clearTokens();
-      if (window.location.pathname !== "/login") {
-        window.location.href = "/login";
-      }
-    }
-    throw new ApiError(data.message || `Server xatoligi (${r.status})`, r.status);
-  }
-  return data as T;
+async function loadFromUri(uri: string) {
+  await ensureTfBackend();
+  await Promise.all([
+    faceapi.nets.ssdMobilenetv1.loadFromUri(uri).then(() => {
+      ssdLoaded = true;
+    }),
+    faceapi.nets.tinyFaceDetector.loadFromUri(uri),
+    faceapi.nets.faceLandmark68Net.loadFromUri(uri),
+    faceapi.nets.faceRecognitionNet.loadFromUri(uri),
+  ]);
 }
 
-export const som = (n?: number | null) =>
-  (n || 0).toLocaleString("ru-RU").replace(/\u00a0/g, " ") + " so'm";
+export const loadModels = async () => {
+  if (!loadingPromise) {
+    loadingPromise = (async () => {
+      await ensureTfBackend();
+      const useLocal = await hasLocalModels();
+      if (useLocal) {
+        try {
+          await loadFromUri(LOCAL_MODELS);
+          return;
+        } catch {
+          // Fallback to CDN
+        }
+      }
+      await loadFromUri(CDN_MODELS);
+    })().catch((err) => {
+      loadingPromise = null;
+      throw err;
+    });
+  }
+  return loadingPromise;
+};
 
-export const fmtDate = (d?: string | Date | null) =>
-  d ? new Date(d).toLocaleDateString("ru-RU") : "—";
+// SsdMobilenetv1 yuz chegarasi va yo'nalishini TinyFaceDetector'dan ancha aniqroq ajratadi
+// — bu yaqin qarindoshlar (aka-uka) orasidagi xato mosliklarni keskin kamaytiradi.
+export const detOptions = () =>
+  ssdLoaded && faceapi.nets.ssdMobilenetv1.isLoaded
+    ? new faceapi.SsdMobilenetv1Options({ minConfidence: 0.50 })
+    : new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.45 });
 
-export const fmtDateTime = (d?: string | Date | null) =>
-  d ? new Date(d).toLocaleString("ru-RU") : "—";
+export function l2Normalize(vec: number[]): number[] {
+  let norm = 0;
+  for (let i = 0; i < vec.length; i += 1) norm += vec[i] * vec[i];
+  const mag = Math.sqrt(norm);
+  if (!mag || !Number.isFinite(mag)) return vec;
+  return vec.map((v) => v / mag);
+}
+
+export function euclideanDistance(a: ArrayLike<number>, b: ArrayLike<number>): number {
+  const len = Math.min(a.length, b.length);
+  let sum = 0;
+  for (let i = 0; i < len; i += 1) {
+    const d = a[i] - b[i];
+    sum += d * d;
+  }
+  return Math.sqrt(sum);
+}
+
+export { faceapi };
+
+export async function acquireCameraStream(facingMode: FacingMode = "user"): Promise<MediaStream> {
+  if (
+    !window.isSecureContext &&
+    window.location.hostname !== "localhost" &&
+    window.location.hostname !== "127.0.0.1"
+  ) {
+    throw new Error("Kamera faqat HTTPS xavfsiz ulanishda ishlaydi.");
+  }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error("Brauzeringiz kamera API'sini qo'llab-quvvatlamaydi.");
+  }
+
+  // Kompyuter va mobil kameralar bilan mos tushadigan bosqichma-bosqich cheklovlar
+  const attempts: MediaStreamConstraints[] =
+    facingMode === "environment"
+      ? [
+          {
+            video: { facingMode: { exact: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false,
+          },
+          { video: { facingMode: { ideal: "environment" } }, audio: false },
+          { video: true, audio: false },
+        ]
+      : [
+          { video: { facingMode: { ideal: "user" }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+          { video: true, audio: false },
+        ];
+
+  let lastErr: unknown = null;
+  for (const constraints of attempts) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (err) {
+      lastErr = err;
+      const name = err instanceof DOMException ? err.name : "";
+      if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
+        break;
+      }
+    }
+  }
+
+  const name = lastErr instanceof DOMException ? lastErr.name : "";
+  if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
+    throw new Error(
+      "Kameraga ruxsat berilmadi. Brauzer manzil satridagi qulf yoki kamera belgisini bosib «Ruxsat berish» (Allow) ni yoqing."
+    );
+  }
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    throw new Error("Kompyuterda kamera qurilmasi topilmadi.");
+  }
+  if (name === "NotReadableError" || name === "TrackStartError") {
+    throw new Error("Kamera boshqa dastur (Zoom, Telegram yoki boshqa oyna) tomonidan band qilingan.");
+  }
+  throw new Error("Kamerani ochib bo'lmadi. Ruxsat va kamera ulanishini tekshiring.");
+}
+
+export async function attachStreamToVideo(
+  video: HTMLVideoElement,
+  mediaStream: MediaStream
+): Promise<MediaStream> {
+  video.autoplay = true;
+  video.muted = true;
+  video.playsInline = true;
+  video.setAttribute("autoplay", "");
+  video.setAttribute("muted", "");
+  video.setAttribute("playsinline", "");
+  video.srcObject = mediaStream;
+
+  await new Promise<void>((resolve) => {
+    if (video.readyState >= 2 && video.videoWidth > 0) {
+      resolve();
+      return;
+    }
+    const onReady = () => {
+      video.removeEventListener("loadeddata", onReady);
+      video.removeEventListener("canplay", onReady);
+      resolve();
+    };
+    video.addEventListener("loadeddata", onReady);
+    video.addEventListener("canplay", onReady);
+    setTimeout(resolve, 1500);
+  });
+
+  await video.play().catch(() => {});
+  return mediaStream;
+}
+
+export async function startCamera(
+  video: HTMLVideoElement,
+  facingMode: FacingMode = "user"
+): Promise<MediaStream> {
+  const mediaStream = await acquireCameraStream(facingMode);
+  return attachStreamToVideo(video, mediaStream);
+}
+
+export const stopCamera = (stream?: MediaStream | null) => {
+  stream?.getTracks().forEach((t) => t.stop());
+};
+
+async function imageFileToCanvas(file: File): Promise<HTMLCanvasElement> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error("Rasmni o'qib bo'lmadi"));
+      img.src = url;
+    });
+    const maxDim = 1024;
+    const scale = Math.min(
+      1,
+      maxDim / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height)
+    );
+    const w = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
+    const h = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (ctx) ctx.drawImage(img, 0, 0, w, h);
+    return canvas;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+export async function detectSingleFromFile(file: File) {
+  await loadModels();
+  const canvas = await imageFileToCanvas(file);
+  return faceapi
+    .detectSingleFace(canvas, detOptions())
+    .withFaceLandmarks()
+    .withFaceDescriptor();
+}
+
+export async function detectAllFromFile(file: File) {
+  await loadModels();
+  const canvas = await imageFileToCanvas(file);
+  return faceapi
+    .detectAllFaces(canvas, detOptions())
+    .withFaceLandmarks()
+    .withFaceDescriptors();
+}

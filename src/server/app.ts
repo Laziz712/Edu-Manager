@@ -3,15 +3,6 @@ import crypto from "crypto";
 import express, { type Request, type Response, type NextFunction } from "express";
 import { MongoClient, type Db } from "mongodb";
 
-if (
-  (process.env.NODE_ENV === "production" || process.env.VERCEL) &&
-  (!process.env.JWT_SECRET || !process.env.JWT_REFRESH_SECRET)
-) {
-  console.warn(
-    "XAVFSIZLIK OGOHLANTIRISHI: JWT_SECRET / JWT_REFRESH_SECRET o'rnatilmagan. Standart (ochiq) kalitlar ishlatilmoqda."
-  );
-}
-
 const JWT_SECRET = process.env.JWT_SECRET || "edumanager-preview-access-secret";
 const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || "edumanager-preview-refresh-secret";
 const DAY = 86400000;
@@ -563,16 +554,28 @@ const gScope = globalThis as unknown as {
   __eduMongoInitPromise?: Promise<void>;
   __eduMongoLastLoadAt?: number;
   __eduMongoSyncQueue?: Promise<void>;
+  __eduMongoError?: string | null;
 };
 
 let mongoDb: Db | null = gScope.__eduMongoDb || null;
+let mongoError: string | null = gScope.__eduMongoError || null;
 
 async function replaceCollection<T extends { _id: string }>(db: Db, name: string, docs: T[]) {
   const col = db.collection<T>(name);
-  await col.deleteMany({});
-  if (docs.length > 0) {
-    await col.insertMany(docs as never[]);
+  if (docs.length === 0) {
+    await col.deleteMany({});
+    return;
   }
+  const ops = docs.map((doc) => ({
+    replaceOne: {
+      filter: { _id: doc._id } as never,
+      replacement: doc as never,
+      upsert: true,
+    },
+  }));
+  await col.bulkWrite(ops, { ordered: false });
+  const ids = docs.map((d) => d._id);
+  await col.deleteMany({ _id: { $nin: ids } } as never);
 }
 
 async function loadFromMongo(db: Db) {
@@ -666,18 +669,28 @@ function enqueueMongoSync(): Promise<void> {
 
 export async function ensureDbReady(forceRefresh = false): Promise<void> {
   const uri = process.env.MONGODB_URI?.trim();
-  if (!uri) return;
+  if (!uri) {
+    mongoError = null;
+    gScope.__eduMongoError = null;
+    return;
+  }
 
   if (!gScope.__eduMongoInitPromise) {
     gScope.__eduMongoInitPromise = (async () => {
       try {
-        const client = new MongoClient(uri, { maxPoolSize: 10 });
+        const client = new MongoClient(uri, {
+          maxPoolSize: 10,
+          serverSelectionTimeoutMS: 4500,
+          connectTimeoutMS: 4500,
+        });
         await client.connect();
         const dbName = process.env.MONGODB_DB?.trim() || "edumanager";
         const db = client.db(dbName);
         gScope.__eduMongoClient = client;
         gScope.__eduMongoDb = db;
+        gScope.__eduMongoError = null;
         mongoDb = db;
+        mongoError = null;
 
         const existingUsersCount = await db.collection("users").countDocuments();
         if (existingUsersCount === 0) {
@@ -688,15 +701,18 @@ export async function ensureDbReady(forceRefresh = false): Promise<void> {
           console.log(`MongoDB connected (${dbName}) and loaded existing data.`);
         }
       } catch (err) {
-        console.error("MongoDB connection failed, running in memory mode:", err);
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error("MongoDB connection failed, running in memory mode:", msg);
         gScope.__eduMongoInitPromise = undefined;
+        gScope.__eduMongoError = msg;
+        mongoError = msg;
         mongoDb = null;
       }
     })();
   }
 
   await gScope.__eduMongoInitPromise;
-  if (mongoDb && (forceRefresh || Date.now() - (gScope.__eduMongoLastLoadAt || 0) > 1500)) {
+  if (mongoDb && (forceRefresh || Date.now() - (gScope.__eduMongoLastLoadAt || 0) > 250)) {
     await (gScope.__eduMongoSyncQueue || Promise.resolve());
     await loadFromMongo(mongoDb);
   }
@@ -917,7 +933,7 @@ function calcDebtors(centerId: string, month: string) {
 }
 
 export const app = express();
-app.use(express.json({ limit: "512kb" }));
+app.use(express.json({ limit: "4mb" }));
 
 // CORS headers in case separate frontend points via VITE_API_URL
 app.use((req, res, next) => {
@@ -952,7 +968,7 @@ app.use("/api", async (req, res, next) => {
 });
 
 app.get("/api/health", (_req, res) =>
-  res.json({ ok: true, database: mongoDb ? "mongodb" : "memory" })
+  res.json({ ok: true, database: mongoDb ? "mongodb" : "memory", error: mongoError || undefined })
 );
 
 app.get("/api/public/settings", (_req, res) => {
@@ -1234,8 +1250,76 @@ app.delete("/api/super/centers/:id", authMiddleware, superOnly, (req: AuthedReq,
     return;
   }
   const [removed] = centers.splice(idx, 1);
+  const cid = removed._id;
+  users = users.filter((u) => u.centerId !== cid);
+  students = students.filter((s) => s.centerId !== cid);
+  groups = groups.filter((g) => g.centerId !== cid);
+  payments = payments.filter((p) => p.centerId !== cid);
+  attendances = attendances.filter((a) => a.centerId !== cid);
+  platformPayments = platformPayments.filter((p) => p.centerId !== cid);
+  smsLogs = smsLogs.filter((s) => s.centerId !== cid);
+  studentScores = studentScores.filter((s) => s.centerId !== cid);
   addAudit(req, "delete", "center", removed._id);
   res.json({ ok: true });
+});
+
+app.post("/api/super/import-store", authMiddleware, superOnly, (req: AuthedReq, res) => {
+  const raw = req.body as Record<string, unknown>;
+  if (!raw || !Array.isArray(raw.centers) || !Array.isArray(raw.users)) {
+    res.status(400).json({ message: "Ma'lumot formati noto'g'ri" });
+    return;
+  }
+  const activeSuper = req.user!;
+  if (Array.isArray(raw.plans)) plans = raw.plans as PlanDoc[];
+  centers = (raw.centers as CenterDoc[]).map((c) => ({
+    ...c,
+    settings: {
+      faceId: {
+        enabled: c.settings?.faceId?.enabled !== false,
+        threshold: Number(c.settings?.faceId?.threshold) || 0.38,
+      },
+      sms: c.settings?.sms || defaultSmsSettings(),
+    },
+  }));
+  const importedUsers = (raw.users as Array<UserDoc & { password?: string }>).map((u) => {
+    const { password, ...rest } = u;
+    const passwordHash = rest.passwordHash || (password ? hashPw(String(password)) : hashPw("demo12345"));
+    return {
+      ...rest,
+      login: normalizeLogin(rest.login),
+      passwordHash,
+      active: rest.active !== false,
+    } as UserDoc;
+  });
+  if (!importedUsers.some((u) => u._id === activeSuper._id)) {
+    const existingSuperIdx = importedUsers.findIndex((u) => u.role === "superadmin");
+    if (existingSuperIdx !== -1) {
+      importedUsers[existingSuperIdx] = { ...importedUsers[existingSuperIdx], _id: activeSuper._id, refreshToken: activeSuper.refreshToken };
+    } else {
+      importedUsers.unshift(activeSuper);
+    }
+  }
+  users = importedUsers;
+  if (Array.isArray(raw.students)) students = raw.students as StudentDoc[];
+  if (Array.isArray(raw.groups)) groups = raw.groups as GroupDoc[];
+  if (Array.isArray(raw.payments)) payments = raw.payments as PaymentDoc[];
+  if (Array.isArray(raw.attendances)) attendances = raw.attendances as AttendanceDoc[];
+  if (Array.isArray(raw.platformPayments)) platformPayments = raw.platformPayments as PlatformPaymentDoc[];
+  if (Array.isArray(raw.auditLogs)) auditLogs = raw.auditLogs as AuditLogDoc[];
+  if (Array.isArray(raw.trialRequests)) trialRequests = raw.trialRequests as TrialRequestDoc[];
+  if (Array.isArray(raw.smsLogs)) smsLogs = raw.smsLogs as SmsLogDoc[];
+  if (Array.isArray(raw.studentScores)) studentScores = raw.studentScores as StudentScoreDoc[];
+  if (raw.globalSettings && typeof raw.globalSettings === "object") {
+    const gs = raw.globalSettings as Partial<typeof globalSettings>;
+    globalSettings = {
+      platformName: gs.platformName || globalSettings.platformName,
+      supportPhone: gs.supportPhone || globalSettings.supportPhone,
+      supportTelegram: gs.supportTelegram || globalSettings.supportTelegram,
+      trialDays: Number(gs.trialDays) || globalSettings.trialDays,
+    };
+  }
+  addAudit(req, "import", "store", activeSuper._id);
+  res.json({ ok: true, centers: centers.length, users: users.length });
 });
 
 app.post("/api/super/centers/:id/impersonate", authMiddleware, superOnly, (req: AuthedReq, res) => {

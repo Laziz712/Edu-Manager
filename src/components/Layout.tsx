@@ -1,7 +1,8 @@
-import { useState, type ComponentType } from "react";
+import { useEffect, useState, type ComponentType } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   AlertCircle,
+  AlertTriangle,
   Award,
   Building2,
   CalendarCheck,
@@ -27,6 +28,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useAuth } from "../context/AuthContext";
+import { checkServerHealth, isUsingLocalToken, type ServerHealth } from "../lib/api";
 import type { UserRole } from "../types/edumanager";
 
 interface NavItem {
@@ -96,11 +98,26 @@ export default function Layout() {
   const nav = useNavigate();
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [serverHealth, setServerHealth] = useState<ServerHealth | null>(null);
+  const localSession = isUsingLocalToken();
+
+  useEffect(() => {
+    if (!user || (user.role !== "superadmin" && user.role !== "admin")) return;
+    let active = true;
+    void checkServerHealth().then((h) => {
+      if (active) setServerHealth(h);
+    });
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
   if (!user) return null;
 
   const isSuper = user.role === "superadmin";
   const items = NAV[user.role] || [];
+  const showLocalWarning = (isSuper || user.role === "admin") && localSession;
+  const showMemoryWarning = isSuper && !localSession && serverHealth?.database === "memory";
 
   const handleExitImpersonate = async () => {
     setMobileMenuOpen(false);
@@ -264,6 +281,40 @@ export default function Layout() {
         </header>
 
         <div className="min-w-0 flex-1">
+          {(showLocalWarning || showMemoryWarning) && (
+            <div className="border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-950 sm:px-8 lg:px-10">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2 font-medium">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
+                  <span>
+                    {showLocalWarning
+                      ? "Siz hozir faqat shu brauzerdagi lokal ma'lumotlarni ko'ryapsiz — telefonda ko'rinishi uchun ma'lumotlarni serverga yuklang yoki qayta kiring."
+                      : "Server vaqtinchalik xotirada ishlamoqda (MONGODB_URI ulanmagan) — kompyuter va telefon bitta bazani ko'rishi uchun Sozlamalarni tekshiring."}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {isSuper ? (
+                    <button
+                      type="button"
+                      onClick={() => nav("/super/settings")}
+                      className="rounded-full bg-[#0a1330] px-3.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#142352] whitespace-nowrap"
+                    >
+                      Sinxronizatsiyaga o'tish
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      className="rounded-full bg-[#0a1330] px-3.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#142352] whitespace-nowrap"
+                    >
+                      Qayta kirish
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           <main className="w-full max-w-none px-4 py-6 sm:px-8 sm:py-8 lg:px-10">
             <motion.div
               key={location.pathname}

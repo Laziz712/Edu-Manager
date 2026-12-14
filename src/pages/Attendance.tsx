@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
-import { AlertTriangle, Camera, CameraOff, Check, CheckCircle2, RefreshCw, Save, Upload } from "lucide-react";
+import { createPortal } from "react-dom";
+import {
+  AlertTriangle,
+  Camera,
+  Check,
+  CheckCircle2,
+  RefreshCw,
+  Save,
+  ScanFace,
+  Upload,
+  X,
+} from "lucide-react";
 import { api } from "../lib/api";
 import {
   acquireCameraStream,
@@ -43,9 +54,9 @@ interface RecognitionBanner {
   time: string;
 }
 
-const MIN_FACE_BOX_PX = 75;
+const MIN_FACE_BOX_PX = 55;
 const AMBIGUITY_MARGIN = 0.05;
-const CONSENSUS_FRAMES = 3;
+const DETECT_MAX_DIM = 480;
 
 export default function Attendance() {
   const [groups, setGroups] = useState<Group[]>([]);
@@ -56,18 +67,19 @@ export default function Attendance() {
   const [method, setMethod] = useState<Record<string, "face" | "manual">>({});
   const [facing, setFacing] = useState<FacingMode>("user");
   const [banner, setBanner] = useState<RecognitionBanner | null>(null);
+  const [recentNames, setRecentNames] = useState<string[]>([]);
   const [liveHint, setLiveHint] = useState("");
   const [running, setRunning] = useState(false);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ t: string; err: boolean }>({ t: "", err: false });
 
   const video = useRef<HTMLVideoElement | null>(null);
+  const frameCanvas = useRef<HTMLCanvasElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const runningRef = useRef(false);
   const stream = useRef<MediaStream | null>(null);
   const enrolledRef = useRef<EnrolledDescriptor[]>([]);
-  const streakRef = useRef<{ id: string; count: number }>({ id: "", count: 0 });
   const busy = useRef(false);
   const infoRef = useRef<AttendanceFacesResponse | null>(null);
 
@@ -79,12 +91,12 @@ export default function Attendance() {
     }
     stopCamera(stream.current);
     stream.current = null;
-    streakRef.current = { id: "", count: 0 };
     setRunning(false);
     setLiveHint("");
   }, []);
 
   useEffect(() => {
+    void loadModels().catch(() => {});
     api<{ items: Group[] }>("/groups?status=active")
       .then((d) => {
         setGroups(d.items);
@@ -95,12 +107,26 @@ export default function Attendance() {
   }, [stop]);
 
   useEffect(() => {
+    if (!running) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") stop();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [running, stop]);
+
+  useEffect(() => {
     stop();
     setInfo(null);
     setStatus({});
     setMethod({});
     setBanner(null);
-    streakRef.current = { id: "", count: 0 };
+    setRecentNames([]);
     if (!gid) return;
 
     Promise.all([
@@ -166,18 +192,40 @@ export default function Attendance() {
     return { matched: true, student: best, distance: bestDist, confidence };
   }
 
+  function getDetectInput(vid: HTMLVideoElement): HTMLCanvasElement | HTMLVideoElement {
+    const vw = vid.videoWidth;
+    const vh = vid.videoHeight;
+    if (!vw || !vh) return vid;
+    const scale = Math.min(1, DETECT_MAX_DIM / Math.max(vw, vh));
+    const w = Math.max(1, Math.round(vw * scale));
+    const h = Math.max(1, Math.round(vh * scale));
+    if (!frameCanvas.current) {
+      frameCanvas.current = document.createElement("canvas");
+    }
+    const canvas = frameCanvas.current;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return vid;
+    ctx.drawImage(vid, 0, 0, w, h);
+    return canvas;
+  }
+
   async function tick() {
     if (busy.current || !video.current || !infoRef.current || enrolledRef.current.length === 0) return;
     if (video.current.readyState < 2 || video.current.videoWidth === 0) return;
     busy.current = true;
     try {
+      const input = getDetectInput(video.current);
       const dets = await faceapi
-        .detectAllFaces(video.current, detOptions())
+        .detectAllFaces(input, detOptions())
         .withFaceLandmarks()
         .withFaceDescriptors();
 
       if (!dets.length) {
-        streakRef.current = { id: "", count: 0 };
+        setLiveHint("");
         return;
       }
 
@@ -193,7 +241,6 @@ export default function Attendance() {
 
         const res = matchDescriptor(d.descriptor, enrolled, threshold);
         if (res.matched === false) {
-          streakRef.current = { id: "", count: 0 };
           setLiveHint("Yuz tanilmadi — ro'yxatdagi o'quvchiga mos kelmadi");
           setBanner({
             type: "rejected",
@@ -207,22 +254,14 @@ export default function Attendance() {
         }
 
         const { student, confidence } = res;
-        // Ketma-ket 3 ta kadrda bir xil o'quvchi tasdiqlanishi shart
-        if (streakRef.current.id === student.id) {
-          streakRef.current.count += 1;
-        } else {
-          streakRef.current = { id: student.id, count: 1 };
-        }
-
-        if (streakRef.current.count < CONSENSUS_FRAMES) {
-          setLiveHint(`Tekshirilmoqda: ${student.fullName} (${streakRef.current.count}/${CONSENSUS_FRAMES})…`);
-          continue;
-        }
-
+        // Bir qarashda (darhol birinchi mos kadrda) davomatga o'tkaziladi
         setStatus((s) =>
           s[student.id] === "present" || s[student.id] === "late" ? s : { ...s, [student.id]: "present" }
         );
         setMethod((m) => ({ ...m, [student.id]: "face" }));
+        setRecentNames((prev) =>
+          prev[0] === student.fullName ? prev : [student.fullName, ...prev.filter((n) => n !== student.fullName)].slice(0, 4)
+        );
         setLiveHint(`KELDI: ${student.fullName} (${confidence}%)`);
         setBanner({
           type: "success",
@@ -244,7 +283,7 @@ export default function Attendance() {
     timer.current = setTimeout(async () => {
       await tick();
       scheduleLoop();
-    }, 90);
+    }, 30);
   }
 
   async function startWithMode(mode: FacingMode) {
@@ -266,16 +305,16 @@ export default function Attendance() {
       clearTimeout(timer.current);
       timer.current = null;
     }
-    streakRef.current = { id: "", count: 0 };
 
     setMsg({ t: "Kamera ochilmoqda…", err: false });
+    setLiveHint("Kamera ochilmoqda…");
     setRunning(true);
     try {
       // Muhim: brauzer bosish harakatini yo'qotmasligi uchun kamerani modellardan OLDIN so'raymiz
       const media = await acquireCameraStream(mode);
       stream.current = media;
       await attachStreamToVideo(video.current, media);
-      setLiveHint("Face ID modellari tayyorlanmoqda…");
+      setLiveHint("Face ID tayyorlanmoqda…");
       await loadModels();
       enrolledRef.current = enrolled;
       runningRef.current = true;
@@ -392,13 +431,14 @@ export default function Attendance() {
   const came = info
     ? info.students.filter((s) => status[s._id] === "present" || status[s._id] === "late").length
     : 0;
+  const activeGroup = groups.find((g) => g._id === gid);
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#0a1330]">Davomat</h1>
-          <p className="mt-1 text-sm text-slate-500">Yuz bilan avtomatik yoki qo'lda belgilash</p>
+          <p className="mt-1 text-sm text-slate-500">Face ID orqali tezkor yoki qo'lda belgilash</p>
         </div>
         {info && (
           <button
@@ -451,11 +491,11 @@ export default function Attendance() {
         <div className="space-y-6">
           {info.faceEnabled ? (
             <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h2 className="text-base font-semibold text-[#0a1330]">Face ID kamera</h2>
-                  <p className="text-xs text-slate-500">
-                    Kameraga qaralganda avtomatik belgilanadi · Kamera:{" "}
+                  <h2 className="text-base font-semibold text-[#0a1330]">Face ID davomat</h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Katta ekranda ochiladi · bir qarashda darhol «Keldi» belgilanadi · Kamera:{" "}
                     {facing === "user" ? "Old" : "Orqa"}
                   </p>
                 </div>
@@ -470,7 +510,7 @@ export default function Attendance() {
                   <button
                     type="button"
                     onClick={toggleFacing}
-                    className="inline-flex items-center gap-2 rounded-full border border-slate-300 bg-white px-4 py-2 text-xs sm:text-sm font-semibold text-[#0a1330] transition-colors hover:bg-slate-100 whitespace-nowrap"
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-slate-300 bg-white px-4 py-2 text-xs sm:text-sm font-semibold text-[#0a1330] transition-colors hover:bg-slate-100 whitespace-nowrap"
                   >
                     <RefreshCw className="h-4 w-4" />
                     {facing === "user" ? "Orqa kamera" : "Old kamera"}
@@ -478,36 +518,25 @@ export default function Attendance() {
                   <button
                     type="button"
                     onClick={() => fileRef.current?.click()}
-                    className="inline-flex items-center gap-2 rounded-full border border-slate-300 bg-white px-4 py-2 text-xs sm:text-sm font-semibold text-[#0a1330] transition-colors hover:bg-slate-100 whitespace-nowrap"
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-slate-300 bg-white px-4 py-2 text-xs sm:text-sm font-semibold text-[#0a1330] transition-colors hover:bg-slate-100 whitespace-nowrap"
                   >
                     <Upload className="h-4 w-4" />
                     Rasm orqali belgilash
                   </button>
-                  {!running ? (
-                    <button
-                      type="button"
-                      onClick={() => void startWithMode(facing)}
-                      className="inline-flex items-center gap-2 rounded-full bg-[#0a1330] px-5 py-2 text-xs sm:text-sm font-semibold text-white transition-colors hover:bg-[#142352] whitespace-nowrap"
-                    >
-                      <Camera className="h-4 w-4" />
-                      Kamerani yoqish
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={stop}
-                      className="inline-flex items-center gap-2 rounded-full border border-rose-300 bg-rose-50 px-5 py-2 text-xs sm:text-sm font-semibold text-rose-700 transition-colors hover:bg-rose-100 whitespace-nowrap"
-                    >
-                      <CameraOff className="h-4 w-4" />
-                      Kamerani o'chirish
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => void startWithMode(facing)}
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#0a1330] px-6 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#142352] whitespace-nowrap"
+                  >
+                    <ScanFace className="h-4 w-4" />
+                    Face ID davomat olish
+                  </button>
                 </div>
               </div>
 
-              {banner && (
+              {!running && banner && (
                 <div
-                  className={`mt-4 flex flex-wrap items-center justify-between gap-4 rounded-2xl border-2 px-5 py-4 shadow-sm ${
+                  className={`mt-4 flex flex-wrap items-center justify-between gap-4 rounded-2xl border-2 px-5 py-4 ${
                     banner.type === "success"
                       ? "border-emerald-500 bg-emerald-50 text-emerald-950"
                       : "border-rose-300 bg-rose-50 text-rose-950"
@@ -515,60 +544,169 @@ export default function Attendance() {
                 >
                   <div className="flex items-center gap-4 min-w-0">
                     <div
-                      className={`grid h-14 w-14 shrink-0 place-items-center rounded-2xl ${
+                      className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl ${
                         banner.type === "success"
                           ? "bg-emerald-600 text-white"
                           : "bg-rose-600 text-white"
                       }`}
                     >
                       {banner.type === "success" ? (
-                        <CheckCircle2 className="h-8 w-8" />
+                        <CheckCircle2 className="h-7 w-7" />
                       ) : (
-                        <AlertTriangle className="h-7 w-7" />
+                        <AlertTriangle className="h-6 w-6" />
                       )}
                     </div>
                     <div className="min-w-0">
                       <div className="text-xs font-semibold uppercase tracking-wider opacity-75">
                         {banner.message}
                       </div>
-                      <div className="mt-0.5 truncate text-xl sm:text-2xl font-bold tracking-tight">
+                      <div className="mt-0.5 truncate text-lg sm:text-xl font-bold tracking-tight">
                         {banner.name || "Yuz mos kelmadi"}
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-4 shrink-0 font-mono">
+                  <div className="flex items-center gap-4 shrink-0 font-mono tabular-nums">
                     {banner.confidence !== undefined && (
                       <div className="text-right">
                         <div className="text-[11px] uppercase text-emerald-800/75">O'xshashlik</div>
-                        <div className="text-xl font-bold text-emerald-700 tabular-nums">
-                          {banner.confidence}%
-                        </div>
+                        <div className="text-lg font-bold text-emerald-700">{banner.confidence}%</div>
                       </div>
                     )}
                     <div className="text-right">
                       <div className="text-[11px] uppercase opacity-65">Vaqt</div>
-                      <div className="text-sm font-semibold tabular-nums">{banner.time}</div>
+                      <div className="text-sm font-semibold">{banner.time}</div>
                     </div>
                   </div>
                 </div>
               )}
 
-              <div
-                className={`relative mt-4 aspect-[4/3] w-full max-w-3xl overflow-hidden rounded-2xl bg-[#0a1330] border border-slate-200 shadow-lg ${
-                  running ? "block" : "hidden"
-                }`}
-              >
-                <video
-                  ref={video}
-                  muted
-                  playsInline
-                  className={`h-full w-full object-cover ${facing === "user" ? "-scale-x-100" : ""}`}
-                />
-                <div className="pointer-events-none absolute left-1/2 top-1/2 h-[70%] w-[42%] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-dashed border-white/80" />
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0a1330]/95 via-[#0a1330]/65 to-transparent px-5 py-4 text-center text-sm sm:text-base font-semibold text-white">
-                  {liveHint || "Kameraga qarang"}
-                </div>
-              </div>
+              {/* Katta ekran (Full-viewport) Face ID davomat rejimi */}
+              {typeof document !== "undefined" &&
+                createPortal(
+                  <div
+                    className={
+                      running
+                        ? "fixed inset-0 z-[100] flex flex-col bg-[#0a1330] text-white"
+                        : "hidden"
+                    }
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 bg-[#0a1330] px-4 py-3 sm:px-6">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-sm sm:text-base font-bold tracking-tight text-white">
+                          <Camera className="h-4 w-4 shrink-0 text-emerald-400" />
+                          <span className="truncate">{activeGroup?.name || "Face ID davomat"}</span>
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-300 font-mono tabular-nums">
+                          <span>{date}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            Keldi: {came} / {info.students.length}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{facing === "user" ? "Old kamera" : "Orqa kamera"}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={toggleFacing}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white transition-colors hover:bg-white/20 whitespace-nowrap shrink-0"
+                        >
+                          <RefreshCw className="h-4 w-4" />
+                          <span className="hidden sm:inline">
+                            {facing === "user" ? "Orqa kamera" : "Old kamera"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={save}
+                          disabled={saving}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-white px-4 py-2 text-xs sm:text-sm font-semibold text-[#0a1330] transition-colors hover:bg-slate-100 disabled:opacity-60 whitespace-nowrap shrink-0"
+                        >
+                          <Save className="h-4 w-4" />
+                          {saving ? "Saqlanmoqda…" : "Saqlash"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={stop}
+                          className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-rose-400/50 bg-rose-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white transition-colors hover:bg-rose-700 whitespace-nowrap shrink-0"
+                        >
+                          <X className="h-4 w-4" />
+                          Yopish
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="relative flex-1 min-h-0 w-full overflow-hidden bg-black">
+                      <video
+                        ref={video}
+                        autoPlay
+                        muted
+                        playsInline
+                        className={`h-full w-full object-cover ${facing === "user" ? "-scale-x-100" : ""}`}
+                      />
+
+                      <div className="pointer-events-none absolute left-1/2 top-1/2 h-[64%] aspect-[3/4] max-h-[460px] max-w-[82vw] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-dashed border-white/80 shadow-[0_0_0_9999px_rgba(10,19,48,0.22)]" />
+
+                      {banner && (
+                        <div className="pointer-events-none absolute inset-x-4 top-4 mx-auto max-w-2xl">
+                          <div
+                            className={`flex items-center justify-between gap-4 rounded-2xl px-5 py-3.5 shadow-2xl ${
+                              banner.type === "success"
+                                ? "bg-emerald-600/95 text-white"
+                                : "bg-rose-600/95 text-white"
+                            }`}
+                          >
+                            <div className="flex items-center gap-3.5 min-w-0">
+                              {banner.type === "success" ? (
+                                <CheckCircle2 className="h-8 w-8 shrink-0 text-white" />
+                              ) : (
+                                <AlertTriangle className="h-7 w-7 shrink-0 text-white" />
+                              )}
+                              <div className="min-w-0">
+                                <div className="text-[11px] font-semibold uppercase tracking-wider text-white/85">
+                                  {banner.message}
+                                </div>
+                                <div className="truncate text-xl sm:text-2xl font-bold tracking-tight text-white">
+                                  {banner.name || "Yuz mos kelmadi"}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="shrink-0 text-right font-mono tabular-nums">
+                              {banner.confidence !== undefined && (
+                                <div className="text-xl font-bold">{banner.confidence}%</div>
+                              )}
+                              <div className="text-xs text-white/85">{banner.time}</div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0a1330]/95 via-[#0a1330]/75 to-transparent px-5 pb-6 pt-12 text-center">
+                        <div className="text-base sm:text-lg font-semibold text-white">
+                          {liveHint || "Kameraga qarang — bir qarashda avtomatik belgilanadi"}
+                        </div>
+                        {recentNames.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs sm:text-sm text-emerald-300">
+                            <span className="text-slate-300">Oxirgi belgilanganlar:</span>
+                            {recentNames.map((n, idx) => (
+                              <span key={n} className="inline-flex items-center gap-1 font-medium">
+                                {idx > 0 && <span aria-hidden="true" className="text-slate-400">·</span>}
+                                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                                <span>{n}</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {msg.t && msg.err && (
+                          <div className="mt-2 text-xs font-medium text-rose-300">{msg.t}</div>
+                        )}
+                      </div>
+                    </div>
+                  </div>,
+                  document.body
+                )}
             </div>
           ) : (
             <div className="rounded-lg border border-slate-200 bg-slate-100 px-4 py-3 text-xs text-slate-600">
@@ -661,3 +799,4 @@ export default function Attendance() {
     </div>
   );
 }
+

@@ -86,7 +86,11 @@ export async function api<T = unknown>(path: string, opts?: ApiOptions): Promise
   let r: Response;
   try {
     r = await send(path, opts);
-  } catch {
+    } catch {
+    // Tarmoq xatosida demo rejimga O'TMAYMIZ, aks holda real akkauntlar "topilmay" qoladi.
+    if (!import.meta.env.DEV) {
+      throw new ApiError("Serverga ulanib bo'lmadi. Internetni tekshirib, qayta urinib ko'ring.", 0);
+    }
     useLocalBackend = true;
     return handleLocalApi<T>(path, opts);
   }

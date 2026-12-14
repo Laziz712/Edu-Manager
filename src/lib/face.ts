@@ -36,8 +36,8 @@ export const loadModels = async () => {
 // — bu yaqin qarindoshlar (aka-uka) orasidagi xato mosliklarni keskin kamaytiradi.
 export const detOptions = () =>
   ssdLoaded && faceapi.nets.ssdMobilenetv1.isLoaded
-    ? new faceapi.SsdMobilenetv1Options({ minConfidence: 0.65 })
-    : new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.55 });
+    ? new faceapi.SsdMobilenetv1Options({ minConfidence: 0.58 })
+    : new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.52 });
 
 export function l2Normalize(vec: number[]): number[] {
   let norm = 0;
@@ -119,8 +119,10 @@ export async function attachStreamToVideo(
   video: HTMLVideoElement,
   mediaStream: MediaStream
 ): Promise<MediaStream> {
+  video.autoplay = true;
   video.muted = true;
   video.playsInline = true;
+  video.setAttribute("autoplay", "");
   video.setAttribute("muted", "");
   video.setAttribute("playsinline", "");
   video.srcObject = mediaStream;

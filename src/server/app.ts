@@ -3,6 +3,15 @@ import crypto from "crypto";
 import express, { type Request, type Response, type NextFunction } from "express";
 import { MongoClient, type Db } from "mongodb";
 
+if (
+  (process.env.NODE_ENV === "production" || process.env.VERCEL) &&
+  (!process.env.JWT_SECRET || !process.env.JWT_REFRESH_SECRET)
+) {
+  console.warn(
+    "XAVFSIZLIK OGOHLANTIRISHI: JWT_SECRET / JWT_REFRESH_SECRET o'rnatilmagan. Standart (ochiq) kalitlar ishlatilmoqda."
+  );
+}
+
 const JWT_SECRET = process.env.JWT_SECRET || "edumanager-preview-access-secret";
 const JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || "edumanager-preview-refresh-secret";
 const DAY = 86400000;

@@ -1,16 +1,6 @@
 {
-  "headers": [
-    {
-      "source": "/(.*)",
-      "headers": [
-        {
-          "key": "Permissions-Policy",
-          "value": "camera=*"
-        }
-      ]
-    }
-  ],
   "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api" },
     {
       "source": "/((?!api/|face-models/|assets/).*)",
       "destination": "/index.html"

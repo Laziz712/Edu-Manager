@@ -41,6 +41,19 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
     setCameraReady(false);
     stopCamera(stream.current);
     stream.current = null;
+    setErr("");
+    setMsg("Kamera ochilmoqda…");
+
+    const modelPromise = loadModels()
+      .then(() => {
+        if (!isCancelled?.()) setModelsReady(true);
+      })
+      .catch((e) => {
+        if (!isCancelled?.()) {
+          setErr(e instanceof Error ? e.message : "Face ID modellarini yuklab bo'lmadi.");
+        }
+      });
+
     try {
       const media = await acquireCameraStream(mode);
       if (isCancelled?.()) {
@@ -52,25 +65,18 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
         await attachStreamToVideo(video.current, media);
       }
       setCameraReady(true);
-      setErr("");
-      setMsg("Face ID modellari yuklanmoqda…");
-      await loadModels();
-      if (isCancelled?.()) return;
-      setModelsReady(true);
-      setMsg("");
+      setMsg("Face ID modellari tayyorlanmoqda…");
+      await modelPromise;
+      if (!isCancelled?.()) setMsg("");
     } catch (e) {
       if (!isCancelled?.()) {
+        setCameraReady(false);
         setMsg("Kamera ulanmadi — tugma orqali qayta urinib ko'ring yoki rasm yuklang");
         setErr(
           e instanceof Error
             ? e.message
             : "Kamera ochilmadi (ruxsat yo'q yoki kamera ulanmagan). Yuz rasmini yuklab ham ro'yxatga olishingiz mumkin."
         );
-        void loadModels()
-          .then(() => {
-            if (!isCancelled?.()) setModelsReady(true);
-          })
-          .catch(() => {});
       }
     }
   }, []);
@@ -217,6 +223,7 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
         <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-[#0a1330] border border-slate-200">
           <video
             ref={video}
+            autoPlay
             muted
             playsInline
             className={`h-full w-full object-cover ${facing === "user" ? "-scale-x-100" : ""}`}

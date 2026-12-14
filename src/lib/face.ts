@@ -7,9 +7,61 @@ const CDN_MODELS = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/mod
 export type FacingMode = "user" | "environment";
 
 let loadingPromise: Promise<unknown> | null = null;
+let tfReadyPromise: Promise<void> | null = null;
 let ssdLoaded = false;
 
+export async function ensureTfBackend(): Promise<void> {
+  if (!tfReadyPromise) {
+    tfReadyPromise = (async () => {
+      const tf = faceapi.tf as unknown as {
+        getBackend?: () => string | undefined;
+        setBackend?: (name: string) => Promise<boolean>;
+        ready?: () => Promise<void>;
+      };
+      if (!tf) return;
+      const current = tf.getBackend?.();
+      if (current && current !== "undefined" && current !== "wasm") {
+        await tf.ready?.();
+        return;
+      }
+      if (tf.setBackend) {
+        let ok = await tf.setBackend("webgl").catch(() => false);
+        if (ok) {
+          await tf.ready?.().catch(() => {
+            ok = false;
+          });
+        }
+        const active = tf.getBackend?.();
+        if (!ok || !active || active === "undefined" || active === "wasm") {
+          await tf.setBackend("cpu").catch(() => {});
+          await tf.ready?.();
+        }
+      } else {
+        await tf.ready?.();
+      }
+    })().catch((err) => {
+      tfReadyPromise = null;
+      throw err;
+    });
+  }
+  return tfReadyPromise;
+}
+
+async function hasLocalModels(): Promise<boolean> {
+  try {
+    const res = await fetch(`${LOCAL_MODELS}/ssd_mobilenetv1_model-weights_manifest.json`, {
+      method: "GET",
+    });
+    if (!res.ok) return false;
+    const ct = res.headers.get("content-type") || "";
+    return ct.includes("application/json") || ct.includes("text/plain");
+  } catch {
+    return false;
+  }
+}
+
 async function loadFromUri(uri: string) {
+  await ensureTfBackend();
   await Promise.all([
     faceapi.nets.ssdMobilenetv1.loadFromUri(uri).then(() => {
       ssdLoaded = true;
@@ -22,12 +74,22 @@ async function loadFromUri(uri: string) {
 
 export const loadModels = async () => {
   if (!loadingPromise) {
-    loadingPromise = loadFromUri(LOCAL_MODELS)
-      .catch(() => loadFromUri(CDN_MODELS))
-      .catch((err) => {
-        loadingPromise = null;
-        throw err;
-      });
+    loadingPromise = (async () => {
+      await ensureTfBackend();
+      const useLocal = await hasLocalModels();
+      if (useLocal) {
+        try {
+          await loadFromUri(LOCAL_MODELS);
+          return;
+        } catch {
+          // Fallback to CDN
+        }
+      }
+      await loadFromUri(CDN_MODELS);
+    })().catch((err) => {
+      loadingPromise = null;
+      throw err;
+    });
   }
   return loadingPromise;
 };

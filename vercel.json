@@ -12,7 +12,11 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!api/|face-models/|assets/).*)",
+      "source": "/api/(.*)",
+      "destination": "/api?__path=$1"
+    },
+    {
+      "source": "/((?!api(?:/|$)|face-models/|assets/).*)",
       "destination": "/index.html"
     }
   ]

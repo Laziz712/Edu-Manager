@@ -15,13 +15,13 @@ import { api } from "../lib/api";
 import {
   acquireCameraStream,
   attachStreamToVideo,
-  detOptions,
+  detectAllFromCanvasFast,
   detectAllFromFile,
   euclideanDistance,
-  faceapi,
   l2Normalize,
   loadModels,
   stopCamera,
+  videoFrameToCanvas,
   type FacingMode,
 } from "../lib/face";
 import type { AttendanceFacesResponse, AttendanceStatus, Group } from "../types/edumanager";
@@ -54,7 +54,7 @@ interface RecognitionBanner {
   time: string;
 }
 
-const MIN_FACE_BOX_PX = 55;
+const MIN_FACE_BOX_PX = 38;
 const AMBIGUITY_MARGIN = 0.05;
 const DETECT_MAX_DIM = 480;
 
@@ -194,37 +194,14 @@ export default function Attendance() {
     return { matched: true, student: best, distance: bestDist, confidence };
   }
 
-  function getDetectInput(vid: HTMLVideoElement): HTMLCanvasElement | HTMLVideoElement {
-    const vw = vid.videoWidth;
-    const vh = vid.videoHeight;
-    if (!vw || !vh) return vid;
-    const scale = Math.min(1, DETECT_MAX_DIM / Math.max(vw, vh));
-    const w = Math.max(1, Math.round(vw * scale));
-    const h = Math.max(1, Math.round(vh * scale));
-    if (!frameCanvas.current) {
-      frameCanvas.current = document.createElement("canvas");
-    }
-    const canvas = frameCanvas.current;
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
-    }
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return vid;
-    ctx.drawImage(vid, 0, 0, w, h);
-    return canvas;
-  }
-
   async function tick() {
     if (busy.current || !video.current || !infoRef.current || enrolledRef.current.length === 0) return;
-    if (video.current.readyState < 2 || video.current.videoWidth === 0) return;
+    const input = videoFrameToCanvas(video.current, DETECT_MAX_DIM, frameCanvas.current);
+    if (!input) return;
+    frameCanvas.current = input;
     busy.current = true;
     try {
-      const input = getDetectInput(video.current);
-      const dets = await faceapi
-        .detectAllFaces(input, detOptions())
-        .withFaceLandmarks()
-        .withFaceDescriptors();
+      const dets = await detectAllFromCanvasFast(input);
 
       if (!dets.length) {
         emptyFrames.current += 1;
@@ -330,7 +307,7 @@ export default function Attendance() {
       runningRef.current = true;
       setLiveHint("");
       setMsg({ t: "", err: false });
-      scheduleLoop();
+      void tick().then(scheduleLoop);
     } catch (err) {
       stop();
       setMsg({

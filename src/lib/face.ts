@@ -2,7 +2,10 @@ import * as faceapi from "@vladmandic/face-api";
 
 // Modellar avval lokal (/face-models) dan yuklanadi, agar topilmasa CDN fallback ishlaydi
 const LOCAL_MODELS = "/face-models";
-const CDN_MODELS = "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model";
+const CDN_MODELS_LIST = [
+  "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model",
+  "https://unpkg.com/@vladmandic/face-api@1.7.15/model",
+];
 
 export type FacingMode = "user" | "environment";
 
@@ -49,7 +52,7 @@ export async function ensureTfBackend(): Promise<void> {
 
 async function hasLocalModels(): Promise<boolean> {
   try {
-    const res = await fetch(`${LOCAL_MODELS}/ssd_mobilenetv1_model-weights_manifest.json`, {
+    const res = await fetch(`${LOCAL_MODELS}/tiny_face_detector_model-weights_manifest.json`, {
       method: "GET",
     });
     if (!res.ok) return false;
@@ -63,12 +66,17 @@ async function hasLocalModels(): Promise<boolean> {
 async function loadFromUri(uri: string) {
   await ensureTfBackend();
   await Promise.all([
-    faceapi.nets.ssdMobilenetv1.loadFromUri(uri).then(() => {
-      ssdLoaded = true;
-    }),
     faceapi.nets.tinyFaceDetector.loadFromUri(uri),
     faceapi.nets.faceLandmark68Net.loadFromUri(uri),
     faceapi.nets.faceRecognitionNet.loadFromUri(uri),
+    faceapi.nets.ssdMobilenetv1
+      .loadFromUri(uri)
+      .then(() => {
+        ssdLoaded = true;
+      })
+      .catch(() => {
+        ssdLoaded = false;
+      }),
   ]);
 }
 
@@ -82,10 +90,21 @@ export const loadModels = async () => {
           await loadFromUri(LOCAL_MODELS);
           return;
         } catch {
-          // Fallback to CDN
+          // Fallback to CDN mirrors
         }
       }
-      await loadFromUri(CDN_MODELS);
+      let lastErr: unknown = null;
+      for (const cdnUri of CDN_MODELS_LIST) {
+        try {
+          await loadFromUri(cdnUri);
+          return;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr instanceof Error
+        ? lastErr
+        : new Error("Face ID modellarini yuklab bo'lmadi. Internet aloqasini tekshiring.");
     })().catch((err) => {
       loadingPromise = null;
       throw err;
@@ -94,12 +113,10 @@ export const loadModels = async () => {
   return loadingPromise;
 };
 
-// SsdMobilenetv1 yuz chegarasi va yo'nalishini TinyFaceDetector'dan ancha aniqroq ajratadi
-// — bu yaqin qarindoshlar (aka-uka) orasidagi xato mosliklarni keskin kamaytiradi.
 export const detOptions = () =>
   ssdLoaded && faceapi.nets.ssdMobilenetv1.isLoaded
-    ? new faceapi.SsdMobilenetv1Options({ minConfidence: 0.50 })
-    : new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.45 });
+    ? new faceapi.SsdMobilenetv1Options({ minConfidence: 0.38 })
+    : new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.28 });
 
 export function l2Normalize(vec: number[]): number[] {
   let norm = 0;
@@ -133,7 +150,6 @@ export async function acquireCameraStream(facingMode: FacingMode = "user"): Prom
     throw new Error("Brauzeringiz kamera API'sini qo'llab-quvvatlamaydi.");
   }
 
-  // Kompyuter va mobil kameralar bilan mos tushadigan bosqichma-bosqich cheklovlar
   const attempts: MediaStreamConstraints[] =
     facingMode === "environment"
       ? [
@@ -145,6 +161,7 @@ export async function acquireCameraStream(facingMode: FacingMode = "user"): Prom
           { video: true, audio: false },
         ]
       : [
+          { video: { facingMode: { ideal: "user" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
           { video: { facingMode: { ideal: "user" }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
           { video: true, audio: false },
         ];
@@ -220,22 +237,79 @@ export const stopCamera = (stream?: MediaStream | null) => {
   stream?.getTracks().forEach((t) => t.stop());
 };
 
+export function videoFrameToCanvas(
+  vid: HTMLVideoElement,
+  maxDim = 640,
+  targetCanvas?: HTMLCanvasElement | null
+): HTMLCanvasElement | null {
+  const vw = vid.videoWidth;
+  const vh = vid.videoHeight;
+  if (!vw || !vh || vid.readyState < 2) return null;
+  const scale = Math.min(1, maxDim / Math.max(vw, vh));
+  const w = Math.max(1, Math.round(vw * scale));
+  const h = Math.max(1, Math.round(vh * scale));
+  const canvas = targetCanvas || document.createElement("canvas");
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(vid, 0, 0, w, h);
+  return canvas;
+}
+
+function createPaddedCanvas(src: HTMLCanvasElement, padRatio = 0.28): HTMLCanvasElement {
+  const padX = Math.round(src.width * padRatio);
+  const padY = Math.round(src.height * padRatio);
+  const out = document.createElement("canvas");
+  out.width = src.width + padX * 2;
+  out.height = src.height + padY * 2;
+  const ctx = out.getContext("2d");
+  if (ctx) {
+    ctx.fillStyle = "#808080";
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.drawImage(src, padX, padY);
+  }
+  return out;
+}
+
 async function imageFileToCanvas(file: File): Promise<HTMLCanvasElement> {
+  const maxDim = 1024;
+  if (typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+      try {
+        const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+        const w = Math.max(1, Math.round(bitmap.width * scale));
+        const h = Math.max(1, Math.round(bitmap.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        if (ctx) ctx.drawImage(bitmap, 0, 0, w, h);
+        return canvas;
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // Fallback to HTMLImageElement if createImageBitmap rejects format
+    }
+  }
+
   const url = URL.createObjectURL(file);
   try {
     const img = new Image();
     await new Promise<void>((resolve, reject) => {
       img.onload = () => resolve();
-      img.onerror = () => reject(new Error("Rasmni o'qib bo'lmadi"));
+      img.onerror = () => reject(new Error("Rasmni o'qib bo'lmadi (boshqa JPG/PNG rasm tanlang)"));
       img.src = url;
     });
-    const maxDim = 1024;
-    const scale = Math.min(
-      1,
-      maxDim / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height)
-    );
-    const w = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
-    const h = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+    const nw = img.naturalWidth || img.width;
+    const nh = img.naturalHeight || img.height;
+    const scale = Math.min(1, maxDim / Math.max(nw, nh));
+    const w = Math.max(1, Math.round(nw * scale));
+    const h = Math.max(1, Math.round(nh * scale));
     const canvas = document.createElement("canvas");
     canvas.width = w;
     canvas.height = h;
@@ -247,20 +321,111 @@ async function imageFileToCanvas(file: File): Promise<HTMLCanvasElement> {
   }
 }
 
+export async function detectAllFromCanvasFast(canvas: HTMLCanvasElement) {
+  if (ssdLoaded && faceapi.nets.ssdMobilenetv1.isLoaded) {
+    const ssdDets = await faceapi
+      .detectAllFaces(canvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.36 }))
+      .withFaceLandmarks()
+      .withFaceDescriptors();
+    if (ssdDets.length > 0) return ssdDets;
+  }
+  return faceapi
+    .detectAllFaces(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.24 }))
+    .withFaceLandmarks()
+    .withFaceDescriptors();
+}
+
+export async function detectSingleFromCanvasRobust(canvas: HTMLCanvasElement) {
+  const attempts: Array<{
+    target: HTMLCanvasElement;
+    opts: faceapi.SsdMobilenetv1Options | faceapi.TinyFaceDetectorOptions;
+  }> = [];
+
+  if (ssdLoaded && faceapi.nets.ssdMobilenetv1.isLoaded) {
+    attempts.push({ target: canvas, opts: new faceapi.SsdMobilenetv1Options({ minConfidence: 0.34 }) });
+  }
+  attempts.push({
+    target: canvas,
+    opts: new faceapi.TinyFaceDetectorOptions({ inputSize: 512, scoreThreshold: 0.22 }),
+  });
+
+  // Yaqin/qirqilgan portretlar (avatar, pasport rasmi) uchun chetiga joy qo'shib qayta tekshirish
+  const padded = createPaddedCanvas(canvas, 0.28);
+  if (ssdLoaded && faceapi.nets.ssdMobilenetv1.isLoaded) {
+    attempts.push({ target: padded, opts: new faceapi.SsdMobilenetv1Options({ minConfidence: 0.22 }) });
+  }
+  attempts.push({
+    target: padded,
+    opts: new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.16 }),
+  });
+
+  for (const attempt of attempts) {
+    const dets = await faceapi
+      .detectAllFaces(attempt.target, attempt.opts)
+      .withFaceLandmarks()
+      .withFaceDescriptors();
+    if (dets.length > 0) {
+      dets.sort(
+        (a, b) =>
+          b.detection.box.width * b.detection.box.height -
+          a.detection.box.width * a.detection.box.height
+      );
+      return dets[0];
+    }
+  }
+  return undefined;
+}
+
+export async function hasFaceInCanvasQuick(canvas: HTMLCanvasElement): Promise<boolean> {
+  if (faceapi.nets.tinyFaceDetector.isLoaded) {
+    const det = await faceapi.detectSingleFace(
+      canvas,
+      new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.25 })
+    );
+    if (det) return true;
+  }
+  if (ssdLoaded && faceapi.nets.ssdMobilenetv1.isLoaded) {
+    const det = await faceapi.detectSingleFace(
+      canvas,
+      new faceapi.SsdMobilenetv1Options({ minConfidence: 0.32 })
+    );
+    if (det) return true;
+  }
+  return false;
+}
+
 export async function detectSingleFromFile(file: File) {
   await loadModels();
   const canvas = await imageFileToCanvas(file);
-  return faceapi
-    .detectSingleFace(canvas, detOptions())
-    .withFaceLandmarks()
-    .withFaceDescriptor();
+  return detectSingleFromCanvasRobust(canvas);
 }
 
 export async function detectAllFromFile(file: File) {
   await loadModels();
   const canvas = await imageFileToCanvas(file);
+  if (ssdLoaded && faceapi.nets.ssdMobilenetv1.isLoaded) {
+    const ssdDets = await faceapi
+      .detectAllFaces(canvas, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.32 }))
+      .withFaceLandmarks()
+      .withFaceDescriptors();
+    if (ssdDets.length > 0) return ssdDets;
+  }
+  const tinyDets = await faceapi
+    .detectAllFaces(canvas, new faceapi.TinyFaceDetectorOptions({ inputSize: 512, scoreThreshold: 0.22 }))
+    .withFaceLandmarks()
+    .withFaceDescriptors();
+  if (tinyDets.length > 0) return tinyDets;
+
+  const padded = createPaddedCanvas(canvas, 0.28);
+  if (ssdLoaded && faceapi.nets.ssdMobilenetv1.isLoaded) {
+    const paddedSsd = await faceapi
+      .detectAllFaces(padded, new faceapi.SsdMobilenetv1Options({ minConfidence: 0.22 }))
+      .withFaceLandmarks()
+      .withFaceDescriptors();
+    if (paddedSsd.length > 0) return paddedSsd;
+  }
   return faceapi
-    .detectAllFaces(canvas, detOptions())
+    .detectAllFaces(padded, new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.16 }))
     .withFaceLandmarks()
     .withFaceDescriptors();
 }

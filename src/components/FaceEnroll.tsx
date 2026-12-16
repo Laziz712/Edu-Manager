@@ -1,20 +1,21 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
-import { Camera, Check, RefreshCw, Trash2, Upload } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Camera, Check, RefreshCw, Trash2, Upload, X } from "lucide-react";
 import { api } from "../lib/api";
 import {
   acquireCameraStream,
   attachStreamToVideo,
-  detOptions,
+  detectSingleFromCanvasRobust,
   detectSingleFromFile,
   euclideanDistance,
-  faceapi,
+  hasFaceInCanvasQuick,
   l2Normalize,
   loadModels,
   stopCamera,
+  videoFrameToCanvas,
   type FacingMode,
 } from "../lib/face";
 import type { Student } from "../types/edumanager";
-import { Modal } from "./Modal";
 
 const NEED = 3;
 
@@ -26,6 +27,7 @@ interface FaceEnrollProps {
 
 export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps) {
   const video = useRef<HTMLVideoElement | null>(null);
+  const frameCanvas = useRef<HTMLCanvasElement | null>(null);
   const stream = useRef<MediaStream | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [samples, setSamples] = useState<number[][]>([]);
@@ -36,9 +38,11 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
   const [busy, setBusy] = useState(false);
   const [modelsReady, setModelsReady] = useState(false);
   const [cameraReady, setCameraReady] = useState(false);
+  const [faceLocked, setFaceLocked] = useState(false);
 
   const bootCamera = useCallback(async (mode: FacingMode, isCancelled?: () => boolean) => {
     setCameraReady(false);
+    setFaceLocked(false);
     stopCamera(stream.current);
     stream.current = null;
     setErr("");
@@ -71,11 +75,11 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
     } catch (e) {
       if (!isCancelled?.()) {
         setCameraReady(false);
-        setMsg("Kamera ulanmadi — tugma orqali qayta urinib ko'ring yoki rasm yuklang");
+        setMsg("Kamera ulanmadi — qayta urinib ko'ring yoki «Rasm yuklash» tugmasidan foydalaning");
         setErr(
           e instanceof Error
             ? e.message
-            : "Kamera ochilmadi (ruxsat yo'q yoki kamera ulanmagan). Yuz rasmini yuklab ham ro'yxatga olishingiz mumkin."
+            : "Kamera ochilmadi (ruxsat yo'q yoki kamera ulanmagan). Rasm yuklab ham ro'yxatga olishingiz mumkin."
         );
       }
     }
@@ -90,6 +94,46 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
     };
   }, [facing, bootCamera]);
 
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [busy, onClose]);
+
+  // Jonli yuz aniqlanishini tekshirish — foydalanuvchi kamerada yuzi ko'rinayotganini darhol bilishi uchun
+  useEffect(() => {
+    if (!cameraReady || !modelsReady) return;
+    let cancelled = false;
+    let checking = false;
+    const id = setInterval(async () => {
+      if (cancelled || checking || !video.current) return;
+      const snap = videoFrameToCanvas(video.current, 420, frameCanvas.current);
+      if (!snap) return;
+      frameCanvas.current = snap;
+      checking = true;
+      try {
+        const found = await hasFaceInCanvasQuick(snap);
+        if (!cancelled) setFaceLocked(found);
+      } catch {
+        // Ignore transient preview probe errors
+      } finally {
+        checking = false;
+      }
+    }, 450);
+
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [cameraReady, modelsReady]);
+
   const toggleFacing = () => {
     setFacing((prev) => (prev === "user" ? "environment" : "user"));
   };
@@ -98,13 +142,14 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
     const normalized = l2Normalize(Array.from(rawDesc));
     if (samples.length > 0) {
       const dist = euclideanDistance(samples[0], normalized);
-      if (dist > 0.40) {
+      if (dist > 0.48) {
         setErr(
-          "Bu namuna birinchi olingan yuzga yetarlicha mos kelmadi. Iltimos, ayni shu o'quvchini aniqroq yorug'likda qayta oling."
+          "Bu namuna birinchi olingan yuzga mos kelmadi. Ayni shu o'quvchini kameraga qaratib qayta oling."
         );
         return;
       }
     }
+    setErr("");
     setSamples((s) => [...s, normalized].slice(0, NEED));
   };
 
@@ -113,19 +158,22 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
     setBusy(true);
     setErr("");
     try {
-      const det = await faceapi
-        .detectSingleFace(video.current, detOptions())
-        .withFaceLandmarks()
-        .withFaceDescriptor();
+      const snap = videoFrameToCanvas(video.current, 640, frameCanvas.current);
+      if (!snap) {
+        setErr("Kamera tasviri hali tayyor emas, 1 soniya kuting va qayta bosing.");
+        return;
+      }
+      frameCanvas.current = snap;
+      const det = await detectSingleFromCanvasRobust(snap);
       if (!det) {
-        setErr("Yuz topilmadi. Kameraga to'g'ri qarang va yorug'likni tekshiring.");
-      } else if (det.detection.box.width < 80 || det.detection.box.height < 80) {
+        setErr("Yuz aniqlanmadi. Kameraga biroz yaqinroq va to'g'ri qarang.");
+      } else if (det.detection.box.width < 42 || det.detection.box.height < 42) {
         setErr("Yuz juda uzoqda. Kameraga biroz yaqinroq keling.");
       } else {
         acceptSample(det.descriptor);
       }
-    } catch {
-      setErr("Yuzni tahlil qilishda xatolik yuz berdi.");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Yuzni tahlil qilishda xatolik yuz berdi.");
     } finally {
       setBusy(false);
     }
@@ -140,7 +188,7 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
     try {
       const det = await detectSingleFromFile(file);
       if (!det) {
-        setErr("Yuklangan rasmda yuz topilmadi. Aniqroq portret rasm tanlang.");
+        setErr("Yuklangan rasmda yuz topilmadi. Boshqa aniqroq rasm tanlab ko'ring.");
       } else {
         acceptSample(det.descriptor);
       }
@@ -153,6 +201,10 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
 
   const save = async () => {
     if (samples.length === 0) return;
+    if (!consent) {
+      setErr("Saqlash uchun pastdagi rozilik belgisini qo'ying.");
+      return;
+    }
     setBusy(true);
     setErr("");
     const rawAvg = samples[0].map(
@@ -185,163 +237,168 @@ export default function FaceEnroll({ student, onClose, onDone }: FaceEnrollProps
     }
   };
 
-  return (
-    <Modal
-      title="Yuzni ro'yxatga olish"
-      subtitle={`${student.fullName} · 3 ta namuna olinib o'rtachasi saqlanadi`}
-      onClose={onClose}
-    >
-      <div className="space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-medium text-slate-600">
-            Kamera: {facing === "user" ? "Old kamera" : "Orqa kamera"}
-          </span>
-          <div className="flex items-center gap-2">
-            {!cameraReady && (
-              <button
-                type="button"
-                onClick={() => void bootCamera(facing)}
-                disabled={busy}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#0a1330] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#142352] disabled:opacity-50"
-              >
-                <Camera className="h-3.5 w-3.5" />
-                Kamerani yoqish
-              </button>
-            )}
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
+    <div className="fixed inset-0 z-[100] flex flex-col bg-[#0a1330] text-white">
+      {/* Top header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/15 bg-[#0a1330] px-4 py-3 sm:px-6">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-sm sm:text-base font-bold tracking-tight text-white">
+            <Camera className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span className="truncate">Yuzni ro'yxatga olish — {student.fullName}</span>
+          </div>
+          <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-300 font-mono tabular-nums">
+            <span>Namuna: {samples.length} / {NEED}</span>
+            <span aria-hidden="true">·</span>
+            <span>{facing === "user" ? "Old kamera" : "Orqa kamera"}</span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!cameraReady && (
             <button
               type="button"
-              onClick={toggleFacing}
+              onClick={() => void bootCamera(facing)}
               disabled={busy}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#0a1330] transition-colors hover:bg-slate-100 disabled:opacity-50"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-white px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#0a1330] hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
-              {facing === "user" ? "Orqa kameraga o'tish" : "Old kameraga o'tish"}
+              <Camera className="h-4 w-4" />
+              Kamerani yoqish
             </button>
-          </div>
+          )}
+          <button
+            type="button"
+            onClick={toggleFacing}
+            disabled={busy}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white transition-colors hover:bg-white/20 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className="h-4 w-4" />
+            <span className="hidden sm:inline">
+              {facing === "user" ? "Orqa kamera" : "Old kamera"}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            disabled={busy}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-3.5 py-2 text-xs sm:text-sm font-semibold text-white transition-colors hover:bg-white/20 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            <Upload className="h-4 w-4" />
+            Rasm yuklash
+          </button>
+          {student.hasFace && (
+            <button
+              type="button"
+              onClick={removeFace}
+              disabled={busy}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-rose-400/50 bg-rose-600/20 px-3.5 py-2 text-xs sm:text-sm font-semibold text-rose-200 hover:bg-rose-600/40 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="h-4 w-4" />
+              O'chirish
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={busy}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-rose-400/50 bg-rose-600 px-4 py-2 text-xs sm:text-sm font-semibold text-white transition-colors hover:bg-rose-700 disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            <X className="h-4 w-4" />
+            Yopish
+          </button>
         </div>
+      </div>
 
-        <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-[#0a1330] border border-slate-200">
-          <video
-            ref={video}
-            autoPlay
-            muted
-            playsInline
-            className={`h-full w-full object-cover ${facing === "user" ? "-scale-x-100" : ""}`}
-          />
-          <div className="pointer-events-none absolute left-1/2 top-1/2 h-[70%] w-[44%] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-dashed border-white/75" />
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0a1330]/90 via-[#0a1330]/50 to-transparent px-4 py-3 text-center text-xs font-medium text-white">
-            {msg || `Namuna: ${samples.length}/${NEED} · Yuzingizni ramka ichida ushlang`}
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between text-xs text-slate-600">
-          <span>Namuna progressi</span>
-          <span className="font-mono tabular-nums font-semibold text-[#0a1330]">
-            {samples.length} / {NEED}
-          </span>
-        </div>
-
-        {err && (
-          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
-            {err}
-          </div>
-        )}
-
-        <label className="flex items-start gap-2.5 text-xs leading-relaxed text-slate-700 cursor-pointer rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
-          <input
-            type="checkbox"
-            checked={consent}
-            onChange={(e) => setConsent(e.target.checked)}
-            className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#0a1330]"
-          />
-          <span>
-            O'quvchi (voyaga yetmagan bo'lsa, ota-onasi) yuz shablonini shifrlangan holda
-            saqlashga rozilik berdi
-          </span>
-        </label>
-
-        {samples.length > 0 && !consent && (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
-            Saqlash tugmasi faol bo'lishi uchun yuqoridagi rozilik belgisini qo'ying.
-          </div>
-        )}
-
-        <input
-          ref={fileRef}
-          type="file"
-          accept="image/*"
-          onChange={handlePhotoUpload}
-          className="hidden"
+      {/* Fullscreen camera viewport */}
+      <div className="relative flex-1 min-h-0 w-full overflow-hidden bg-black">
+        <video
+          ref={video}
+          autoPlay
+          muted
+          playsInline
+          className={`h-full w-full object-cover ${facing === "user" ? "-scale-x-100" : ""}`}
         />
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-          <div className="flex items-center gap-2">
-            {student.hasFace && (
-              <button
-                type="button"
-                onClick={removeFace}
-                disabled={busy}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                O'chirish
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              disabled={busy || !modelsReady}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-[#0a1330] hover:bg-slate-100 disabled:opacity-50"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              Rasm yuklash
-            </button>
+        <div
+          className={`pointer-events-none absolute left-1/2 top-1/2 h-[64%] aspect-[3/4] max-h-[460px] max-w-[82vw] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 transition-colors duration-150 shadow-[0_0_0_9999px_rgba(10,19,48,0.22)] ${
+            faceLocked
+              ? "border-emerald-400 shadow-[0_0_0_9999px_rgba(10,19,48,0.18)]"
+              : "border-dashed border-white/80"
+          }`}
+        />
+
+        {err && (
+          <div className="pointer-events-none absolute inset-x-4 top-4 mx-auto max-w-xl">
+            <div className="rounded-xl border border-rose-300 bg-rose-600/95 px-4 py-3 text-center text-xs sm:text-sm font-semibold text-white shadow-xl">
+              {err}
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-[#0a1330] hover:bg-slate-100"
-            >
-              Yopish
-            </button>
-            {samples.length < NEED ? (
-              <div className="flex items-center gap-2">
-                {samples.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={save}
-                    disabled={busy || !consent}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
-                  >
-                    <Check className="h-4 w-4" />
-                    Saqlash ({samples.length})
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={capture}
-                  disabled={busy || !cameraReady || !modelsReady}
-                  className="inline-flex items-center gap-2 rounded-full bg-[#0a1330] px-4 py-2 text-sm font-semibold text-white hover:bg-[#142352] disabled:opacity-50"
-                >
-                  <Camera className="h-4 w-4" />
-                  Rasmga olish ({samples.length}/{NEED})
-                </button>
-              </div>
-            ) : (
+        )}
+
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#0a1330]/95 via-[#0a1330]/65 to-transparent px-5 pb-4 pt-10 text-center">
+          <div className="text-sm sm:text-base font-semibold text-white">
+            {msg ||
+              (faceLocked
+                ? `Yuz aniqlandi — «Rasmga olish» tugmasini bosing (${samples.length}/${NEED})`
+                : `Namuna: ${samples.length}/${NEED} · Yuzingizni ramka ichiga tuting`)}
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom consent & actions dock */}
+      <div className="border-t border-white/15 bg-[#0a1330] px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
+          <label className="flex min-h-[40px] cursor-pointer items-center gap-2.5 text-xs sm:text-sm text-slate-200">
+            <input
+              type="checkbox"
+              checked={consent}
+              onChange={(e) => {
+                setConsent(e.target.checked);
+                if (e.target.checked) setErr("");
+              }}
+              className="h-4 w-4 shrink-0 rounded border-white/40 accent-emerald-500"
+            />
+            <span>
+              O'quvchi (voyaga yetmagan bo'lsa, ota-onasi) yuz shablonini saqlashga rozilik berdi
+            </span>
+          </label>
+
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/*"
+            onChange={handlePhotoUpload}
+            className="hidden"
+          />
+
+          <div className="flex flex-wrap items-center gap-2.5 ml-auto shrink-0">
+            {samples.length > 0 && (
               <button
                 type="button"
                 onClick={save}
-                disabled={busy || !consent}
-                className="inline-flex items-center gap-2 rounded-full bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                disabled={busy}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 <Check className="h-4 w-4" />
-                Saqlash
+                Saqlash ({samples.length})
+              </button>
+            )}
+            {samples.length < NEED && (
+              <button
+                type="button"
+                onClick={capture}
+                disabled={busy || !cameraReady || !modelsReady}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-[#0a1330] shadow-sm transition-colors hover:bg-slate-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <Camera className="h-4 w-4" />
+                {busy ? "Tekshirilmoqda…" : `Rasmga olish (${samples.length}/${NEED})`}
               </button>
             )}
           </div>
         </div>
       </div>
-    </Modal>
+    </div>,
+    document.body
   );
 }

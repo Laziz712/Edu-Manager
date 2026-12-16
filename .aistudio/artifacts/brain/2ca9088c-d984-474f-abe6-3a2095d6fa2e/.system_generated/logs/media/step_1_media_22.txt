@@ -1,0 +1,9 @@
+PORT=4000
+MONGO_URI=mongodb://127.0.0.1:27017/edumanager
+# Quyidagi uchta kalitni o'zgartiring: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+JWT_SECRET=change-me-access
+JWT_REFRESH_SECRET=change-me-refresh
+FACE_KEY=0000000000000000000000000000000000000000000000000000000000000000
+CORS_ORIGIN=http://localhost:5173
+SUPERADMIN_LOGIN=superadmin
+SUPERADMIN_PASSWORD=ChangeMe12345

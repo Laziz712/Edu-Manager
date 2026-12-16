@@ -10,6 +10,7 @@ import Login from "./pages/Login";
 import Rating from "./pages/Rating";
 import Settings from "./pages/Settings";
 import SmsNotifications from "./pages/SmsNotifications";
+import StudentPortal from "./pages/StudentPortal";
 import {
   Audit,
   Centers,
@@ -50,6 +51,7 @@ function Home() {
   const { user } = useAuth();
   if (!user) return <Navigate to="/" replace />;
   if (user.role === "superadmin") return <Navigate to="/super" replace />;
+  if (user.role === "student") return <StudentPortal section="overview" />;
   if (user.role === "teacher") return <Navigate to="/attendance" replace />;
   return <Dashboard />;
 }
@@ -57,6 +59,7 @@ function Home() {
 const A: UserRole[] = ["admin"];
 const AM: UserRole[] = ["admin", "manager"];
 const ALL: UserRole[] = ["admin", "manager", "teacher"];
+const ST: UserRole[] = ["student"];
 const S: UserRole[] = ["superadmin"];
 
 const guard = (roles: UserRole[], el: ReactNode) => <Guard roles={roles}>{el}</Guard>;
@@ -78,6 +81,10 @@ export default function App() {
           <Route path="debtors" element={guard(AM, <Debtors />)} />
           <Route path="sms" element={guard(AM, <SmsNotifications />)} />
           <Route path="settings" element={guard(A, <Settings />)} />
+          <Route path="student/attendance" element={guard(ST, <StudentPortal section="attendance" />)} />
+          <Route path="student/grades" element={guard(ST, <StudentPortal section="grades" />)} />
+          <Route path="student/payments" element={guard(ST, <StudentPortal section="payments" />)} />
+          <Route path="student/password" element={guard(ST, <StudentPortal section="password" />)} />
           <Route path="super" element={guard(S, <SuperDashboard />)} />
           <Route path="super/requests" element={guard(S, <TrialRequests />)} />
           <Route path="super/centers" element={guard(S, <Centers />)} />
